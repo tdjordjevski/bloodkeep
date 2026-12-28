@@ -38,7 +38,7 @@ Decided on 2026-12-28 for v1:
 - **Commands:** only `init` and `run`. No `--json` until a script needs it. `init` refuses to overwrite an existing `.bloodkeep/`.
 - **Output:** `run` shows short live progress and saves Claude's full output in `.bloodkeep/logs/`.
 - **Defaults:** Claude Code's own model unless config names one. Reaching the iteration limit counts as success. Failure and cancellation have different exit codes. One run per checkout, and a crashed run doesn't block the next. The summary lists actions that auto mode blocked.
-- **Order:** spec and black-box tests first, then the code. Check the spike on Windows before writing much code.
+- **Order:** spec and black-box tests first, then the code.
 
 ## Sandcastle behavior to match or change on purpose
 
@@ -74,7 +74,9 @@ On 2026-12-28 the same four scenarios also passed on macOS arm64 with v0.0.25.
 
 Separately, one real Claude Code run with `--permission-mode auto` and no sandbox did a small task on macOS: it wrote a file, ran a test, committed and gave the completion signal, with nothing blocked. Its `stream-json` output ends with a `result` event that has a `permission_denials` list.
 
-**Not tested:** any sandbox, Blood driving a real agent, Windows, Ctrl-C during parallel runs, merge conflicts, v0.0.26.
+On 2026-12-28 a separate check in `spikes/windows/` passed every scenario on Windows 10 x86-64 with v0.0.25: live output, heavy error output, a background process holding output open, cancel, Ctrl-C, and a fake `claude.exe` on `PATH`. No processes or worktrees were left behind. Blood also started the real Claude Code there with `--version`. Results are in issue #2.
+
+**Not tested:** any sandbox, Blood driving a real agent through a task, Ctrl-C during parallel runs, merge conflicts, v0.0.26.
 
 ### Lessons
 
@@ -84,6 +86,8 @@ Separately, one real Claude Code run with `--permission-mode auto` and no sandbo
 4. **A linked worktree's `.git` is a file pointing to the main repo's git directory.** A container that mounts only the worktree can't commit. Mount the main git directory at a path where that pointer resolves.
 5. **Read stderr as well as stdout.** The spike captures stderr but never reads it, so a chatty agent could fill the pipe and stall.
 6. **Clean up on every path**, including when worktree creation fails partway.
+7. **On Windows, Blood starts only `.exe` and `.com` files.** It refuses `.cmd`, so an npm install of Claude Code won't start directly. A fake agent must be an `.exe` too: `spikes/windows/main.blood` has a small launcher that runs a Bash script.
+8. **On Windows, find Bash through Git.** Plain `bash` started WSL on Tony's PC. `git --exec-path` leads to the Git folder that holds `bin\bash.exe`.
 
 ## Blood notes
 
@@ -115,7 +119,7 @@ The skill barely covers `spawn_io`. Read `std/sys/process/capture.blood` and `st
 
 The design is agreed. No Bloodkeep code exists yet.
 
-1. Write a Windows version of the spike check for Tony to run on their PC. `run-tests.sh` won't work there because it uses Unix process tools. Cover live output, cancel, Ctrl-C and leftover processes. The PC needs Blood v0.0.25, Clang 16+, the Visual Studio C++ Build Tools with a Windows SDK, and Git.
+1. Done: the Windows check passed (#2).
 2. The spec is GitHub issue #1. It's split into tickets #2 to #11, with blockers set on GitHub. The steps here are only an overview.
 3. Write the first Bash tests and the fake agent. Start from the spike's scenarios for a normal run, cancel and Ctrl-C. Add a failing agent, an idle agent and heavy stderr output. Add a merge conflict with worktree mode.
 4. Build `init` and a basic `run` in Blood until those tests pass on macOS.
