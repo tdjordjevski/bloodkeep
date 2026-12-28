@@ -32,3 +32,7 @@ tests/acceptance.sh out/bloodkeep      # acceptance tests, against a built execu
 The acceptance tests are Bash scripts that run the executable in temporary repos. They accept any executable, so build first or you'll test an old one. Add part of a test's name to run only matching tests, such as `tests/acceptance.sh out/bloodkeep subdirectory`. New tests are functions named `test_*` in `tests/acceptance/*_test.sh`.
 
 Before committing, also run `mise exec -- blood check` and `mise exec -- blood lint`.
+
+## Credits
+
+Bloodkeep is based on [Sandcastle](https://github.com/mattpocock/sandcastle) by Matt Pocock, a TypeScript library for running coding agents. The iteration loop, prompt syntax and completion signal come from there.
