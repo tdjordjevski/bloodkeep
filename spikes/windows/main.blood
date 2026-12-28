@@ -1,0 +1,156 @@
+/// Throwaway check of Blood's process handling on Windows (issue #2). Not Bloodkeep code.
+///
+/// `probe run REPO BRANCH CANCEL_AFTER PROGRAM [ARG...]`: run an agent in a worktree, then merge.
+/// `probe version PROGRAM`: start PROGRAM by name with `--version`.
+/// `probe linger`: sleep for five minutes, holding any inherited output open.
+/// `probe -p MODE`: act as a fake `claude.exe`, which starts the Bash script in Git Bash.
+namespace probe
+
+@derive(std.Json, Copy)
+pub struct Event { step: u64 }
+
+@derive(Copy)
+priv enum Ending { Finished { ok: bool }, Cancelled, Interrupted }
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+priv fn pause_ms(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
+
+priv fn now_ms(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1_000_000 }
+
+priv fn git(repo: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("git")
+    cmd.cwd = repo.clone()
+    cmd.args = args.clone()
+    std.sys.Process.run(cmd)?.stdout
+}
+
+/// Reports each complete line in `pending` and returns the last step seen.
+priv fn report_lines(mut pending: std.bytes.Bytes, last: u64, start: u64) -> u64 needs { std.sys.Clock, std.sys.Stdio } {
+    let text = std.sys.decode_utf8_lossy(pending.view_of().to_vec())
+    if !text.ends_with("\n") { return last }
+    let step = last
+    for line in text.lines() {
+        match (try std.json.decode<Event>(line)) {
+            .Ok(ev) => { step = ev.step; say("STEP ${now_ms(start)} $step") },
+            .Err(_) => say("RAW $line"),
+        }
+    }
+    pending.clear()
+    step
+}
+
+priv fn stream(cmd: std.sys.Command, cancel_after: u64, interrupted: || -> bool) -> Ending
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
+    })?
+    let pending = std.bytes.Bytes.new()
+    let last: u64 = 0
+    loop {
+        let got = try child.read_stdout_within(mut pending, 50_000_000)
+        match got {
+            .Ok(n) => {
+                if n == 0 {
+                    say("END ${now_ms(start)} output-closed")
+                    return .Finished { ok: child.close_exit()? == .Code { code: 0 } }
+                }
+                last = report_lines(mut pending, last, start)
+            },
+            .Err(e) => {
+                if e.kind != .TimedOut { child.abort(); fail e }
+                // Quiet: the agent may have exited while a process it left behind holds the pipe.
+                let exited = child.try_wait() ?? .None
+                if exited is .Some(status) {
+                    say("END ${now_ms(start)} exited-with-output-open")
+                    child.abort()
+                    return .Finished { ok: status == .Code { code: 0 } }
+                }
+            },
+        }
+        if interrupted() {
+            say("END ${now_ms(start)} interrupted")
+            child.abort()
+            return .Interrupted
+        }
+        if cancel_after > 0 && last >= cancel_after {
+            say("END ${now_ms(start)} cancelled")
+            child.abort()
+            return .Cancelled
+        }
+    }
+}
+
+/// Removes the worktree, retrying because Windows can hold a stopped process's folder briefly.
+priv fn remove_tree(repo: str, tree: str) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    for attempt in 1..11 {
+        let removed: Option<str> = try git(repo, ["worktree", "remove", "--force", tree.clone()])
+        if removed.is_some() { say("WORKTREE removed attempt $attempt"); return }
+        pause_ms(300)
+    }
+    say("WORKTREE left behind")
+}
+
+priv fn run_agent(a: Vec<str>) -> u8
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals }
+    fails { std.sys.IoError, std.sys.Nonzero } {
+    let repo = a[1].clone()
+    let branch = a[2].clone()
+    let cancel_after = std.num.parse_u64(a[3]) ?? 0
+    let tree = "$repo-wt-$branch"
+    let watcher = std.sys.Signals.open([.Int, .Term])?
+    defer { std.sys.Signals.close(move watcher) ?? () }
+    let _ = git(repo, ["worktree", "add", "-q", "-b", branch.clone(), tree.clone()])?
+    let cmd = std.sys.command(a[4])
+    cmd.cwd = tree.clone()
+    for i in 5..a.len() { cmd.args.push(a[i].clone()) }
+    let result = try stream(cmd, cancel_after) { (std.sys.Signals.try_recv(watcher) ?? .None).is_some() }
+    let code: u8 = match result {
+        .Ok(ending) => match ending {
+            .Finished { ok } => if ok { 0 } else { 1 },
+            .Cancelled | .Interrupted => 130,
+        },
+        .Err(e) => { say("ERROR ${e.path}: ${e.kind}"); 1 },
+    }
+    if code == 0 {
+        let _ = git(repo, ["merge", "-q", "--no-edit", branch.clone()])?
+        say("MERGED")
+    }
+    remove_tree(repo, tree)
+    code
+}
+
+/// Runs `cmd` with this program's own output and returns its exit code.
+priv fn pass_through(cmd: std.sys.Command) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    })?
+    match child.close_exit()? {
+        .Code { code } => code,
+        _ => 1,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    let a = std.os.args()
+    try {
+        if a.len() >= 5 && a[0] == "run" { return run_agent(a)? }
+        if a.len() == 2 && a[0] == "version" {
+            let cmd = std.sys.command(a[1])
+            cmd.args = ["--version"]
+            return pass_through(cmd)?
+        }
+        if a.len() == 2 && a[0] == "-p" {
+            let cmd = std.sys.command(std.sys.Env.var("PROBE_BASH") ?? "bash")
+            cmd.args = [std.sys.Env.var("PROBE_AGENT") ?? "agent.sh", a[1].clone()]
+            return pass_through(cmd)?
+        }
+        if a.len() == 1 && a[0] == "linger" { pause_ms(300_000); return 0 }
+        say("usage: probe run|version|linger|-p ...")
+        2
+    } catch {
+        std.sys.IoError { kind, path } => { say("ERROR $path: $kind"); 1 },
+        std.sys.Nonzero { output } => { say("ERROR ${output.stderr}"); 1 },
+    }
+}
