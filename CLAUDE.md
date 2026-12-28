@@ -11,3 +11,7 @@ The five default triage labels, each named after its role. See `docs/agents/tria
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+## Blood
+
+Bloodkeep is written in Blood. Before writing or changing Blood code, read `docs/blood-notes.md` and load the skill in `skills/blood/`.
