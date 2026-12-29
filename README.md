@@ -79,7 +79,7 @@ A run refuses to start if it isn't safe to. It says why and exits with code 2, w
 
 ### Work in a worktree
 
-With `--worktree`, or `worktree = true` in the config, the whole run happens on a temporary branch in a [Git worktree](https://git-scm.com/docs/git-worktree) of its own, so you can keep working in your checkout. The worktree is in `.bloodkeep/worktrees/`, and its branch is named `bloodkeep/` and the time. It starts from your last commit and has only the files that Git tracks, so ignored ones such as `.env` are missing. The config, the prompt file and the logs are still those in your checkout.
+With `--worktree`, or `worktree = true` in the config, the whole run happens on a temporary branch in a [Git worktree](https://git-scm.com/docs/git-worktree) of its own, so you can keep working in your checkout. The worktree is in `.bloodkeep/worktrees/`, and its branch is named `bloodkeep/` and the time. It starts from your last commit and has only the files that Git tracks, so ignored ones such as `.env` are missing unless you [have them copied](#prepare-the-worktree). The config, the prompt file and the logs are still those in your checkout.
 
 **A successful run is merged back** into the branch you started on, then the temporary branch and the worktree are removed. The merge happens in your checkout, and your uncommitted changes there stay as they are. Once it has begun, Ctrl-C doesn't stop it.
 
@@ -93,6 +93,26 @@ With `--worktree`, or `worktree = true` in the config, the whole run happens on 
 Only the temporary branch is merged. If the agent commits to another branch, that stays as it is.
 
 **The worktree is kept** if it has uncommitted changes, or if the agent left commits there that aren't on any branch. Ignored files don't count, and are deleted with it. A temporary branch that a kept worktree is using is kept too, even if it's merged.
+
+#### Prepare the worktree
+
+Two settings in the config make the project work there:
+
+```toml
+copy_to_worktree = [".env", "config/local"]
+setup_command = "npm ci"
+```
+
+**`copy_to_worktree`** lists files and folders to copy from your checkout, relative to the top of the repo. If one doesn't exist or is outside the repo, the run is refused. A link that leads outside the repo counts as outside. Patterns such as `*.env` don't work. List files that Git ignores: any others count as uncommitted changes, so the worktree would be kept.
+
+**`setup_command`** runs in Bash at the top of the worktree, once, after the files are copied and before the first iteration. It gets no input.
+
+- **If it fails**, no agent starts. The run shows the end of what it printed and exits with code 1.
+- **There's no time limit.** Ctrl-C stops it and everything it started.
+- **When it ends**, any processes left in its process group are stopped, so it can't leave a server running with `&`.
+- **If it changes files that Git tracks**, such as a lock file, those are uncommitted changes in the worktree.
+
+Outside worktree mode, neither setting has any effect, and you get a warning.
 
 #### What to do with a kept branch
 
@@ -142,6 +162,8 @@ Settings are in `.bloodkeep/config.toml`. A run won't start if one is unknown or
 | `iteration_limit` | `1` | The most iterations in one run. `--iteration-limit N` overrides it. |
 | `allow_default_branch` | `false` | Whether a run may start on the default branch or a detached HEAD, or be merged there in worktree mode. `--allow-default-branch` allows it for one run. |
 | `worktree` | `false` | Whether a run works [in a worktree](#work-in-a-worktree). `--worktree` does it for one run. |
+| `copy_to_worktree` | `[]` | Files and folders to [copy into the worktree](#prepare-the-worktree), such as `[".env"]` |
+| `setup_command` | None | A Bash command that [prepares the worktree](#prepare-the-worktree) before the first iteration |
 | `idle_timeout_seconds` | `600` | How long the agent may go without output before it's stopped and the run fails |
 | `completion_signal` | `"<promise>COMPLETE</promise>"` | The text the agent gives to say no tasks are left |
 
@@ -150,8 +172,8 @@ Settings are in `.bloodkeep/config.toml`. A run won't start if one is unknown or
 | Code | Meaning |
 |---|---|
 | 0 | The run reached the iteration limit or got the completion signal |
-| 1 | An agent failed or went silent, a command in the prompt failed, the work couldn't be merged back, or something else went wrong |
-| 2 | Nothing was started, because the command, the settings, the prompt's placeholders or the setup isn't right, or it wasn't safe to start |
+| 1 | An agent failed or went silent, a command in the prompt or the setup command failed, a file couldn't be copied, the work couldn't be merged back, or something else went wrong |
+| 2 | Nothing was started, because the command, the settings, the prompt's placeholders, a path to copy or something on your machine isn't right, or it wasn't safe to start |
 | 130 | You cancelled the run |
 
 `bloodkeep --help` lists the commands and flags.

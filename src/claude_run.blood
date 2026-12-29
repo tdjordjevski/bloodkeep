@@ -54,7 +54,7 @@ pub fn run(iteration: bloodkeep.agent.Iteration, cancel: std.sys.SignalWatcher) 
         cmd.args.push(model.clone())
     }
     // Windows has a Job Object for this, and a few variables there that a copy would lose.
-    if !(std.os.target() is .Windows) { cmd.env = .Some(marked_env(iteration.run_id)) }
+    if !(std.os.target() is .Windows) { cmd.env = .Some(bloodkeep.processes.marked_env(iteration.run_id)) }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
         std.sys.IoError { kind, .. } if kind == .NotFound => fail bloodkeep.Refused {
             reason: "can't find `claude`. Install Claude Code and check that it's on your PATH.",
@@ -80,17 +80,6 @@ pub fn run(iteration: bloodkeep.agent.Iteration, cancel: std.sys.SignalWatcher) 
         .Ok(end) => conclude(end, iteration, seen),
         .Err(e) => fail e,
     }
-}
-
-/// This program's environment, plus the marker that everything the agent starts will inherit.
-priv fn marked_env(run_id: str) -> Vec<str> needs { std.sys.Env } {
-    let marker = bloodkeep.processes.MARKER
-    let out: Vec<str> = []
-    for (name, value) in std.sys.Env.vars() {
-        if name != marker { out.push("$name=$value") }
-    }
-    out.push("$marker=$run_id")
-    out
 }
 
 /// Stops the agent and everything it started, wherever that is. Claude Code gets a chance to end its

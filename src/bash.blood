@@ -5,6 +5,14 @@ namespace bloodkeep.bash
 /// Windows and Git Bash to agree on how quotes work. The script's own commands get no input.
 priv const RUN_INPUT: str = "IFS= read -r -d '' script; eval \"$$script\""
 
+/// How to run Bash for a run.
+pub struct Shell {
+    /// The Bash to use, which `find` returned.
+    pub program: str,
+    /// Marks everything that its commands start.
+    pub run_id: str,
+}
+
 /// The Bash to use. On Windows, that's the one that comes with Git, because plain `bash` can start WSL.
 pub fn find() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, bloodkeep.Refused } {
     if !(std.os.target() is .Windows) { return "bash" }
@@ -14,23 +22,40 @@ pub fn find() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoErr
         if std.sys.Fs.exists(candidate)? { return candidate }
         let parent = std.path.parent(dir) ?? ""
         if parent == "" || parent == dir {
-            fail bloodkeep.Refused { reason: "can't find the Bash that comes with Git for Windows, which runs the prompt's commands." }
+            fail bloodkeep.Refused { reason: "can't find the Bash that comes with Git for Windows, which runs the commands in the prompt and the config." }
         }
         dir = parent
     }
 }
 
-/// Runs `script` in `dir` with `bash`, which `find` returned, and waits for it. Whatever it leaves
-/// running is stopped, and so is all of it on a signal from `cancel`.
-pub fn run(bash: str, script: str, dir: str, cancel: std.sys.SignalWatcher) -> bloodkeep.command.Ending
-    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { std.sys.IoError, bloodkeep.Refused } {
-    let cmd = std.sys.command(bash)
+/// Runs `script` in `dir` and waits for it. Whatever it leaves running is stopped, and so
+/// is everything it started on a signal from `cancel`.
+pub fn run(shell: Shell, script: str, dir: str, cancel: std.sys.SignalWatcher) -> bloodkeep.command.Ending
+    needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, bloodkeep.Refused } {
+    let cmd = std.sys.command(shell.program)
     cmd.args = ["-c", RUN_INPUT.clone()]
     cmd.cwd = dir.clone()
-    bloodkeep.command.run(cmd, script, cancel, .Stop) catch {
+    bloodkeep.command.run_marked(cmd, script, shell.run_id, cancel) catch {
         std.sys.IoError { kind, .. } if kind == .NotFound => fail bloodkeep.Refused {
-            reason: "can't find `bash`, which runs the prompt's commands. Check that it's on your PATH.",
+            reason: "can't find `bash`, which runs the commands in the prompt and the config. Check that it's on your PATH.",
         },
         _ => ?,
     }
+}
+
+/// How much of what a failed command printed to show, in bytes.
+priv const PRINTED_TAIL: u64 = 2000
+
+/// Describes how `script` failed. `name` says whose command it is, and `printed` is what it printed about that.
+pub fn failure(name: str, script: str, exit: std.sys.Exit, printed: str) -> str {
+    let how = match exit {
+        .Code { code } => "exited with code $code",
+        .Signal { number } => "was stopped by signal $number",
+        .Unknown => "ended in an unknown way",
+    }
+    let from = if printed.len() > PRINTED_TAIL { printed.floor_char_boundary(printed.len() - PRINTED_TAIL) } else { 0 }
+    let shown = bloodkeep.text.printable(printed[from..]).trim()
+    let out = "$name $how:\n  ${bloodkeep.text.printable(script)}"
+    if shown != "" { out.push("\n\n$shown") }
+    out
 }

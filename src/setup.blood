@@ -1,0 +1,110 @@
+/// Prepares a new worktree for the agent: copies files that Git doesn't track, then runs the setup command.
+namespace bloodkeep.setup
+
+/// How preparing a worktree ended.
+pub enum Ending {
+    Ready,
+    /// The setup command or a copy failed.
+    Failed { error: str },
+    /// The user cancelled the run.
+    Cancelled,
+}
+
+/// Whether `config` asks for anything here.
+pub fn is_needed(config: bloodkeep.config.Config) -> bool {
+    config.copy_to_worktree.len() > 0 || config.setup_command.is_some()
+}
+
+/// Warns that the settings for this do nothing, if there are any.
+pub fn warn_unused(config: bloodkeep.config.Config) needs { std.sys.Stdio } {
+    let unused: Vec<str> = []
+    if config.copy_to_worktree.len() > 0 { unused.push("`copy_to_worktree`") }
+    if config.setup_command.is_some() { unused.push("`setup_command`") }
+    if unused.len() == 0 { return }
+    let verb = if unused.len() == 1 { "has" } else { "have" }
+    std.sys.Stdio.eprintln("bloodkeep: warning: ${std.text.join(unused, " and ")} $verb no effect outside worktree mode. Turn that on with --worktree")
+}
+
+/// Refuses `paths` if any of them can't be copied from the checkout at `root`.
+pub fn check_paths(root: str, paths: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, bloodkeep.Refused } {
+    let problems: Vec<str> = []
+    for path in paths {
+        if problem_with(root, path)? is .Some(problem) { problems.push("`$path` $problem") }
+    }
+    if problems.len() > 0 {
+        fail bloodkeep.Refused { reason: "can't copy these to the worktree, from `copy_to_worktree` in .bloodkeep/config.toml:\n  ${std.text.join(problems, "\n  ")}" }
+    }
+}
+
+/// Why `path` can't be copied, or `.None` if it can.
+priv fn problem_with(root: str, path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let flavor = std.path.host_flavor()
+    if path.starts_with("/") || std.path.is_abs_in(flavor, path) || (flavor == .Windows && std.path.has_win_prefix(path)) {
+        return .Some("must be relative to the top of the repo")
+    }
+    let tidy = tidy(path)
+    if tidy == "." { return .Some("is the whole repo. List only what's missing from a worktree") }
+    if tidy == ".." || tidy.starts_with("../") { return .Some("is outside the repo") }
+    let source = std.path.join(root, tidy)
+    if !std.sys.Fs.exists(source)? { return .Some("doesn't exist") }
+    // A link can lead anywhere.
+    let real = std.path.resolve(source) catch {
+        std.sys.IoError { .. } => return .Some("is a link that leads nowhere"),
+    }
+    let top = std.path.resolve(root)?
+    if !std.path.is_under_in(flavor, real, top) { return .Some("is a link that leads outside the repo") }
+    if !std.sys.Fs.exists(real)? { return .Some("is a link that leads nowhere") }
+    let within = "${std.text.lower(std.path.relative_in(flavor, top, real).replace("\\", "/"))}/"
+    if within.starts_with(".git/") { return .Some("is Git's own data, which a worktree already shares") }
+    if within == ".bloodkeep/" || within.starts_with(".bloodkeep/worktrees/") { return .Some("contains the worktrees themselves") }
+    .None
+}
+
+/// `path` without detours such as `./` or a slash at its end, and with `/` between folders on every system.
+priv fn tidy(path: str) -> str {
+    let normal = std.path.normalize_in(std.path.host_flavor(), path)
+    if std.path.host_flavor() == .Windows { normal.replace("\\", "/") } else { normal }
+}
+
+/// Prepares the worktree at `dir` with files from the checkout at `root`.
+pub fn prepare(root: str, dir: str, config: bloodkeep.config.Config, shell: bloodkeep.bash.Shell, cancel: std.sys.SignalWatcher) -> Ending
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError, bloodkeep.Refused } {
+    for path in config.copy_to_worktree {
+        std.sys.Stdio.write_out("Copying ${bloodkeep.text.printable(path)} to the worktree\n")?
+        let script = copy_script(root, dir, path)?
+        match bloodkeep.bash.run(shell, script, root, cancel)? {
+            .Cancelled => return .Cancelled,
+            .Exited { exit, errors, .. } => if !(exit is .Code(0)) {
+                return .Failed("couldn't copy `$path` to the worktree.\n${bloodkeep.text.printable(errors).trim()}")
+            },
+        }
+    }
+    let .Some(setting) = config.setup_command else { return .Ready }
+    // Bash would take the `\r` of a Windows line break for part of a word.
+    let command = setting.replace("\r\n", "\n")
+    std.sys.Stdio.write_out("Running the setup command: ${bloodkeep.text.one_line(command, 120)}\n")?
+    match bloodkeep.bash.run(shell, command, dir, cancel)? {
+        .Cancelled => .Cancelled,
+        .Exited { exit, output, errors } => {
+            if exit is .Code(0) { return .Ready }
+            // Many tools explain a failure in their normal output.
+            .Failed(bloodkeep.bash.failure("the setup command", command, exit, "$output\n$errors"))
+        },
+    }
+}
+
+/// The commands that copy `path`. Blood can't create links on Windows, and `cp` also keeps permissions and times.
+priv fn copy_script(root: str, dir: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    // If the path itself is a link, what it leads to is copied. Links inside a folder stay links.
+    let source = std.path.resolve(std.path.join(root, tidy(path)))?
+    let target = std.path.join(dir, tidy(path))
+    let from = bloodkeep.text.shell_word(source)
+    let to = bloodkeep.text.shell_word(target)
+    if std.sys.Fs.stat(source)?.kind == .Dir {
+        // The folder may be there already, with the files that Git tracks.
+        "mkdir -p $to && cp -RPp $from/. $to/"
+    } else {
+        "mkdir -p ${bloodkeep.text.shell_word(std.path.parent(target) ?? dir)} && cp -p $from $to"
+    }
+}

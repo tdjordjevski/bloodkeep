@@ -99,6 +99,8 @@ func actAsFake() {
 		os.Exit(1)
 	case "ps":
 		os.Exit(1)
+	case "fake-setup":
+		actAsSetup(dir)
 	case "lingers":
 		exitIf(record(dir, os.Getpid()))
 		exitIf(os.WriteFile(filepath.Join(dir, "lingering"), nil, 0o644))
@@ -157,6 +159,17 @@ func actAsGit(dir string) {
 		exitIf(err)
 	}
 	os.Exit(cmd.ProcessState.ExitCode())
+}
+
+// actAsSetup is a setup command that hangs, with processes of its own like those of an agent.
+func actAsSetup(dir string) {
+	a := &agent{dir: dir}
+	a.check(record(dir, os.Getpid()))
+	a.startSleeper()
+	a.startCommand()
+	a.startDetached()
+	a.save("ready", "")
+	a.hang()
 }
 
 // agent is what a fake agent can do. If anything goes wrong, it exits with 125. It starts in the top folder of the repo.

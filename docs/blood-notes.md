@@ -57,6 +57,7 @@ The skill barely covers `spawn_io`. In the Blood repo, read `std/sys/process/cap
 - `std.rt.*` isn't available to user code. Use `std.sys.Clock` for time and sleeping.
 - A closure type can't name its own failure set.
 - `try` wraps only one kind of failure in a `Result`. For a call with several, use `let x: Option<T> = try ...` or catch them.
+- `std.sys.Fs.symlink` fails on Windows, and `copy_file` never follows a link. `src/setup.blood` copies folders with `cp` in Bash instead.
 - `spawn_io` works only with the real process layer, so tests can't fake it. Wrap agent runs in our own service and fake that.
 - `pkg/git` is read-only. Call the `git` command for worktrees, commits and merges.
 

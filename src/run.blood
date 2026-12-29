@@ -42,7 +42,7 @@ priv struct Tally {
 /// user cancels. Refuses if it isn't safe to begin.
 /// Returns the exit code: 0 if every agent succeeded, 1 if one failed, 130 if the run was cancelled.
 pub fn start(flags: Flags) -> u8
-    needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, bloodkeep.Refused } {
     let root = bloodkeep.git.root()?
     let dir = std.path.join(root, ".bloodkeep")
@@ -53,7 +53,10 @@ pub fn start(flags: Flags) -> u8
     let in_worktree = flags.worktree || config.worktree
     let temporary_branch: Option<str> = if in_worktree { .Some(bloodkeep.worktree.branch_of(run_id)) } else { .None }
     let prompt = fill_prompt(root, template, flags.args, temporary_branch)?
-    let bash = if bloodkeep.prompt.has_commands(prompt) { bloodkeep.bash.find()? } else { "" }
+    let prepares = in_worktree && bloodkeep.setup.is_needed(config)
+    if in_worktree { bloodkeep.setup.check_paths(root, config.copy_to_worktree)? } else { bloodkeep.setup.warn_unused(config) }
+    let needs_bash = prepares || bloodkeep.prompt.has_commands(prompt)
+    let shell = bloodkeep.bash.Shell { program: if needs_bash { bloodkeep.bash.find()? } else { "" }, run_id: run_id.clone() }
     let limit = flags.iteration_limit ?? config.iteration_limit
     // Before the other checks, because another run's agent may be the one changing this checkout.
     let lock = bloodkeep.lock.take(root)?
@@ -78,14 +81,21 @@ pub fn start(flags: Flags) -> u8
         if tree is .Some(made) { work_dir = made.dir.clone() } else { ending = .Cancelled }
     }
     errdefer give_up(root, tree, cancel)
-    while !(ending is .Cancelled) && tally.iterations < limit {
+    if prepares && tree is .Some(made) {
+        match bloodkeep.setup.prepare(root, made.dir, config, shell, cancel)? {
+            .Ready => {},
+            .Failed(error) => ending = .Failed { error: error.clone() },
+            .Cancelled => ending = .Cancelled,
+        }
+    }
+    while ending is .LimitReached && tally.iterations < limit {
         let before = bloodkeep.git.head(work_dir)?
         if std.sys.Signals.try_recv(cancel)? is .Some(_) {
             ending = .Cancelled
             break
         }
         // Once an agent may have done some work, anything that goes wrong still leads to the summary.
-        let ended = iterate(root, work_dir, prompt, bash, config, limit, run_id, cancel, mut tally) catch {
+        let ended = iterate(root, work_dir, prompt, shell, config, limit, cancel, mut tally) catch {
             bloodkeep.Refused { reason } if tally.iterations > 0 => .Some(Ending.Failed { error: reason }),
             std.sys.IoError { kind, path } => .Some(Ending.Failed { error: "$path: $kind" }),
             _ => ?,
@@ -145,10 +155,10 @@ priv fn fill_prompt(root: str, template: str, args: Map<str, str>, temporary_bra
 }
 
 /// Runs the prompt's commands in `work_dir`, then the next iteration, and adds that to `tally`. Returns why the run has to end, or `.None` if it can go on.
-priv fn iterate(root: str, work_dir: str, parts: Vec<bloodkeep.prompt.Part>, bash: str, config: bloodkeep.config.Config, limit: u64, run_id: str, cancel: std.sys.SignalWatcher, mut tally: Tally) -> Option<Ending>
-    needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+priv fn iterate(root: str, work_dir: str, parts: Vec<bloodkeep.prompt.Part>, shell: bloodkeep.bash.Shell, config: bloodkeep.config.Config, limit: u64, cancel: std.sys.SignalWatcher, mut tally: Tally) -> Option<Ending>
+    needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, bloodkeep.Refused } {
-    let prompt = match bloodkeep.prompt.expand(parts, bash, work_dir, cancel)? {
+    let prompt = match bloodkeep.prompt.expand(parts, shell, work_dir, cancel)? {
         .Ready(text) => text.clone(),
         .Failed(error) => return .Some(.Failed { error: error.clone() }),
         .Cancelled => return .Some(.Cancelled),
@@ -159,7 +169,7 @@ priv fn iterate(root: str, work_dir: str, parts: Vec<bloodkeep.prompt.Part>, bas
     let outcome = bloodkeep.agent.Agent.run(bloodkeep.agent.Iteration {
         prompt: prompt.clone(), model: config.model.clone(), dir: work_dir.clone(),
         completion_signal: config.completion_signal.clone(),
-        idle_timeout_seconds: config.idle_timeout_seconds, log_path: std.path.join(root, log), run_id: run_id.clone(),
+        idle_timeout_seconds: config.idle_timeout_seconds, log_path: std.path.join(root, log), run_id: shell.run_id.clone(),
     }, cancel)?
     tally.iterations = current
     tally.message = outcome.message.clone()
