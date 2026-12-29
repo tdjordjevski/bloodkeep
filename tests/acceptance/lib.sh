@@ -156,7 +156,15 @@ in: $1" ;; esac
 }
 
 # Starts bloodkeep in the background with its process ID in $running. `stopped` waits for it.
+# On Windows, $running is a script that runs bloodkeep and can press Ctrl-C in its console.
 start_bloodkeep() {
+  if on_windows; then
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$here/acceptance/ctrl_c.ps1")" \
+      "$(cygpath -w "$BLOODKEEP")" "$(cygpath -w "$test_dir/press")" \
+      "$(cygpath -w "$test_dir/out")" "$(cygpath -w "$test_dir/err")" "$@" </dev/null &
+    running=$!
+    return
+  fi
   # Its own process group, as in a terminal, so that `press_ctrl_c` can reach all of it.
   set -m
   "$BLOODKEEP" "$@" >"$test_dir/out" 2>"$test_dir/err" </dev/null &
@@ -166,7 +174,7 @@ start_bloodkeep() {
 
 # Interrupts what `start_bloodkeep` started. A terminal interrupts the whole foreground group.
 press_ctrl_c() {
-  if on_windows; then kill -INT "$running"; else kill -INT -- "-$running"; fi
+  if on_windows; then touch "$test_dir/press"; else kill -INT -- "-$running"; fi
 }
 
 # Waits for what `start_bloodkeep` started, leaving the same as `bloodkeep` does.

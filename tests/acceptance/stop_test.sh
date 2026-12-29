@@ -181,10 +181,13 @@ EOF
 
 test_stop_on_ctrl_c_as_the_agent_exits() {
   new_project repo
+  local press='kill -INT "$(cat "$agent/bloodkeep")"'
+  # Waits for the press there, or the next iteration could start before it.
+  if on_windows; then press="touch '$test_dir/press'; while [ -e '$test_dir/press' ]; do sleep 0.1; done"; fi
   fake_agent <<EOF
 until [ -s "\$agent/bloodkeep" ]; do sleep 0.1; done
 echo '$success'
-kill -INT "\$(cat "\$agent/bloodkeep")"
+$press
 EOF
   start_bloodkeep run --iteration-limit 3
   echo "$running" >"$test_dir/agent/bloodkeep"
