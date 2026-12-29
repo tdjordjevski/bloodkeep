@@ -14,7 +14,7 @@ This creates `.bloodkeep/` at the top of the repo, with a config file, a starter
 
 ## Build
 
-On macOS 15 or later (arm64) you need Clang 16 or later, which comes with the Xcode Command Line Tools, and Blood 0.0.25. With [mise](https://mise.jdx.dev) [activated in your shell](https://mise.jdx.dev/getting-started.html), `mise install` gets the right version of Blood.
+On macOS 15 or later (arm64) you need Clang 16 or later, which comes with the Xcode Command Line Tools, and [Blood](https://blood-lang.org) 0.0.25. With [mise](https://mise.jdx.dev) [activated in your shell](https://mise.jdx.dev/getting-started.html), `mise install` gets the right version of Blood.
 
 ```sh
 mise install
