@@ -1,0 +1,32 @@
+/// Makes text from the agent safe and short enough to show in a terminal.
+namespace bloodkeep.text
+
+/// `s` without the control characters that could drive a terminal. Line breaks and tabs stay.
+pub fn printable(s: str) -> str {
+    let out: str = ""
+    for c: u32 in s.chars() {
+        let control = c < 32 || (c >= 127 && c < 160)
+        if !control || c == '\n' || c == '\t' { out.push_char(std.text.Char(c)) }
+    }
+    out
+}
+
+/// `s` on one line, at most `limit` characters long.
+pub fn one_line(s: str, limit: u64) -> str {
+    let out: str = ""
+    let used: u64 = 0
+    let gap = false
+    for c: u32 in printable(s).chars() {
+        if c == ' ' || c == '\n' || c == '\t' {
+            gap = used > 0
+        } else {
+            let need: u64 = if gap { 2 } else { 1 }
+            if used + need > limit - 1 { return "$out…" }
+            if gap { out.push(" ") }
+            out.push_char(std.text.Char(c))
+            used += need
+            gap = false
+        }
+    }
+    out
+}

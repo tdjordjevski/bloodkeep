@@ -1,0 +1,37 @@
+namespace bloodkeep.run
+
+priv layer Succeeds: bloodkeep.agent.Agent {
+    fn run(_iteration: bloodkeep.agent.Iteration) -> bloodkeep.agent.Outcome {
+        bloodkeep.agent.Outcome { error: .None, message: "All done.", blocked: ["Bash: git push"] }
+    }
+}
+
+priv layer Fails: bloodkeep.agent.Agent {
+    fn run(_iteration: bloodkeep.agent.Iteration) -> bloodkeep.agent.Outcome {
+        bloodkeep.agent.Outcome { error: .Some("it broke"), message: "", blocked: [] }
+    }
+}
+
+priv fn write_project() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(".bloodkeep")?
+    std.sys.write_text(".bloodkeep/config.toml", "sandbox = \"none\"")?
+    std.sys.write_text(".bloodkeep/prompt.md", "Do the work")?
+}
+
+test "a successful agent gives exit code 0 and its message and blocked actions" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, Succeeds } {
+        write_project()?
+        assert start()? == 0
+        let shown = std.sys.Stdio.Capture.stdout_text()?
+        assert shown.contains("All done.")
+        assert shown.contains("Blocked by auto mode:\n  Bash: git push")
+    }
+}
+
+test "a failed agent gives exit code 1 and the reason" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, Fails } {
+        write_project()?
+        assert start()? == 1
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("Failed: it broke")
+    }
+}

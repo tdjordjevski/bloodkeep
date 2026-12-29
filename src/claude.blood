@@ -1,0 +1,88 @@
+/// Reads the events Claude Code prints with `--output-format stream-json`, one JSON object a line.
+namespace bloodkeep.claude
+
+pub enum Event {
+    /// Something to show while the agent works, a line each.
+    Progress { lines: Vec<str> },
+    /// How the agent finished. There can be several, and the last one counts.
+    Finished { outcome: bloodkeep.agent.Outcome },
+    Other,
+}
+
+/// The longest line shown for a message or an action.
+priv const LINE_LIMIT: u64 = 120
+
+/// The inputs that best describe a tool call, best first.
+priv const DETAILS: [str; 7] = ["command", "file_path", "path", "pattern", "url", "query", "description"]
+
+pub fn read_event(line: str) -> Event {
+    let event = std.json.Value.parse(line) catch { std.json.Bad { .. } => return .Other }
+    match text_at(event, "type") {
+        "assistant" => .Progress { lines: progress(event) },
+        "result" => .Finished { outcome: outcome(event) },
+        _ => .Other,
+    }
+}
+
+/// The text at `key`, or "" if there's none.
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(found) { found.as_str() ?? "" } else { "" }
+}
+
+/// The items of the list at `key`, or none if there's no list.
+priv fn items_at(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(list) && list.is_array() {
+        for i in 0..list.len() {
+            out.push(list.at(i) ?? .Null)
+        }
+    }
+    out
+}
+
+priv fn progress(event: std.json.Value) -> Vec<str> {
+    let lines: Vec<str> = []
+    let .Some(message) = event.get_view("message") else { return lines }
+    for part in items_at(message, "content") {
+        let line = match text_at(part, "type") {
+            "text" => bloodkeep.text.one_line(text_at(part, "text"), LINE_LIMIT),
+            "tool_use" => action(part, "name", "input"),
+            _ => "",
+        }
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+/// A tool call on one line, such as `Bash: git status`.
+priv fn action(call: std.json.Value, name_key: str, input_key: str) -> str {
+    let name = text_at(call, name_key)
+    if call.get_view(input_key) is .Some(input) {
+        for key in DETAILS {
+            let detail = text_at(input, key)
+            if detail != "" { return bloodkeep.text.one_line("$name: $detail", LINE_LIMIT) }
+        }
+    }
+    bloodkeep.text.one_line(name, LINE_LIMIT)
+}
+
+priv fn outcome(event: std.json.Value) -> bloodkeep.agent.Outcome {
+    let blocked: Vec<str> = []
+    for denial in items_at(event, "permission_denials") { blocked.push(action(denial, "tool_name", "tool_input")) }
+    let subtype = text_at(event, "subtype")
+    let flagged = if event.get_view("is_error") is .Some(v) { v.as_bool() ?? false } else { false }
+    let error: Option<str> = if subtype != "success" {
+        .Some("Claude Code reported an error (${bloodkeep.text.one_line(subtype, LINE_LIMIT)})")
+    } else if flagged {
+        .Some("Claude Code reported an error")
+    } else {
+        .None
+    }
+    let message = text_at(event, "result")
+    if message == "" {
+        let errors: Vec<str> = []
+        for e in items_at(event, "errors") { errors.push(e.as_str() ?? "") }
+        message = std.text.join(errors, "\n")
+    }
+    bloodkeep.agent.Outcome { error, message: bloodkeep.text.printable(message).trim(), blocked }
+}

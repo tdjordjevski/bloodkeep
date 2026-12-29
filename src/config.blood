@@ -1,0 +1,41 @@
+/// The settings in `.bloodkeep/config.toml`.
+namespace bloodkeep.config
+
+pub struct Config {
+    /// `.None` leaves the choice to the agent.
+    pub model: Option<str>,
+}
+
+/// Reads settings from TOML, refusing with every problem found.
+pub fn parse(text: str) -> Config fails { bloodkeep.Refused } {
+    let doc = toml.parse(text) catch {
+        toml.Error { line, msg, .. } => fail bloodkeep.Refused { reason: "config.toml, line $line: $msg" },
+    }
+    let model: Option<str> = .None
+    let has_sandbox = false
+    let problems: Vec<str> = []
+    if doc is .Table(entries) {
+        for entry in entries {
+            match entry.key {
+                "sandbox" => {
+                    has_sandbox = true
+                    if doc.get_str("sandbox") != .Some("none") {
+                        problems.push("`sandbox` must be \"none\", the only value supported so far")
+                    }
+                },
+                "model" => {
+                    model = doc.get_str("model")
+                    if (model ?? "").trim() == "" {
+                        problems.push("`model` must be a model name in quotes. Leave it out to use Claude Code's default")
+                    }
+                },
+                other => problems.push("unknown setting `$other`"),
+            }
+        }
+    }
+    if !has_sandbox { problems.push("`sandbox` is missing. Add: sandbox = \"none\"") }
+    if problems.len() > 0 {
+        fail bloodkeep.Refused { reason: "problems in .bloodkeep/config.toml:\n  ${std.text.join(problems, "\n  ")}" }
+    }
+    Config { model }
+}

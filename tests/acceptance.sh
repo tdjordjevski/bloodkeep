@@ -30,7 +30,7 @@ for name in $(compgen -A function test_); do
   case $name in *"$filter"*) ;; *) continue ;; esac
   mkdir "$root/$name"
   # Not part of an `if` or `||`: Bash would ignore `set -e` inside the test.
-  (set -e; cd "$root/$name"; "$name") >"$root/$name.log" 2>&1
+  (set -e; cd "$root/$name"; test_dir=$PWD; "$name") >"$root/$name.log" 2>&1
   status=$?
   if [ $status -eq 0 ]; then
     passed=$((passed + 1))

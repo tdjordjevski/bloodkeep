@@ -23,7 +23,12 @@ What to build is in the spec (issue #1) and its tickets. For the language itself
 
 `spikes/windows/` has working examples of all of these except recovering from a failed worktree, plus a fake agent and a launcher for it. It passed on Windows 10 (issue #2).
 
-Claude Code's `stream-json` output ends with a `result` event. Its `permission_denials` list holds the actions auto mode blocked.
+Claude Code's `stream-json` output reports how it finished in a `result` event. Its `permission_denials` list holds the actions auto mode blocked.
+
+From a real run with Claude Code 2.1.358 on macOS (issue #4):
+
+- **There can be several `result` events.** `claude -p` stays open after its first one while a background command runs, then takes another turn and reports again. It stopped a background `sleep` after 10 minutes.
+- **Its background commands run in their own sessions**, outside its process group, so stopping the group misses them. Claude Code stopped its own before a normal exit. Killing it outright may leave them running, which matters for cancelling (issue #8).
 
 ## APIs that worked
 
