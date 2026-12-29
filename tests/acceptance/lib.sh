@@ -155,6 +155,49 @@ expect_lacks() {
 in: $1" ;; esac
 }
 
+# Starts bloodkeep in the background with its process ID in $running. `stopped` waits for it.
+start_bloodkeep() {
+  # Its own process group, as in a terminal, so that `press_ctrl_c` can reach all of it.
+  set -m
+  "$BLOODKEEP" "$@" >"$test_dir/out" 2>"$test_dir/err" </dev/null &
+  running=$!
+  set +m
+}
+
+# Interrupts what `start_bloodkeep` started. A terminal interrupts the whole foreground group.
+press_ctrl_c() {
+  if on_windows; then kill -INT "$running"; else kill -INT -- "-$running"; fi
+}
+
+# Waits for what `start_bloodkeep` started, leaving the same as `bloodkeep` does.
+stopped() {
+  code=0
+  wait "$running" || code=$?
+  out=$(cat "$test_dir/out")
+  err=$(cat "$test_dir/err")
+}
+
+# Prints the path of a program that waits for five minutes. macOS hides the environment of its own
+# `sleep`, so Bloodkeep can't recognize that once it's detached. It can recognize this.
+sleeper() {
+  if on_windows; then command -v sleep; return; fi
+  echo '#include <unistd.h>
+int main(void) { sleep(300); return 0; }' | cc -x c -o "$test_dir/sleeper" - || return 1
+  echo "$test_dir/sleeper"
+}
+
+# Checks that the processes with these IDs have ended, and ends any that haven't.
+expect_stopped() {
+  local pid left=
+  for pid in "$@"; do
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -9 "$pid"
+      left="$left $pid"
+    fi
+  done
+  [ -z "$left" ] || fail "still running:$left"
+}
+
 # Checks how often the fake agent started.
 expect_starts() {
   local starts

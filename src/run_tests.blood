@@ -1,15 +1,17 @@
 namespace bloodkeep.run
 
 priv layer Succeeds: bloodkeep.agent.Agent {
-    fn run(_iteration: bloodkeep.agent.Iteration) -> bloodkeep.agent.Outcome {
-        bloodkeep.agent.Outcome { error: .None, completed: false, message: "All done.", blocked: ["Bash: git push"] }
+    fn run(_iteration: bloodkeep.agent.Iteration, _cancel: std.sys.SignalWatcher) -> bloodkeep.agent.Outcome {
+        bloodkeep.agent.Outcome { error: .None, completed: false, message: "All done.", blocked: ["Bash: git push"], cancelled: false, warning: .None }
     }
+    fn stop_leftovers(_run_id: str) {}
 }
 
 priv layer Fails: bloodkeep.agent.Agent {
-    fn run(_iteration: bloodkeep.agent.Iteration) -> bloodkeep.agent.Outcome {
-        bloodkeep.agent.Outcome { error: .Some("it broke"), completed: false, message: "", blocked: [] }
+    fn run(_iteration: bloodkeep.agent.Iteration, _cancel: std.sys.SignalWatcher) -> bloodkeep.agent.Outcome {
+        bloodkeep.agent.Outcome { error: .Some("it broke"), completed: false, message: "", blocked: [], cancelled: false, warning: .None }
     }
+    fn stop_leftovers(_run_id: str) {}
 }
 
 priv fn write_project() needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -19,7 +21,7 @@ priv fn write_project() needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 test "a successful agent gives exit code 0 and its message and blocked actions" {
-    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, Succeeds } {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Signals.Test, std.sys.Stdio.Capture, Succeeds } {
         write_project()?
         assert start(Flags { iteration_limit: .None, allow_default_branch: true, allow_dirty: false })? == 0
         let shown = std.sys.Stdio.Capture.stdout_text()?
@@ -28,8 +30,25 @@ test "a successful agent gives exit code 0 and its message and blocked actions" 
     }
 }
 
+priv layer IsCancelled: bloodkeep.agent.Agent {
+    fn run(_iteration: bloodkeep.agent.Iteration, _cancel: std.sys.SignalWatcher) -> bloodkeep.agent.Outcome {
+        bloodkeep.agent.Outcome { error: .None, completed: true, message: "", blocked: [], cancelled: true, warning: .None }
+    }
+    fn stop_leftovers(_run_id: str) {}
+}
+
+test "a cancelled run gives exit code 130, whatever else the agent did" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Signals.Test, std.sys.Stdio.Capture, IsCancelled } {
+        write_project()?
+        assert start(Flags { iteration_limit: .Some(3), allow_default_branch: true, allow_dirty: false })? == 130
+        let shown = std.sys.Stdio.Capture.stdout_text()?
+        assert shown.contains("Cancelled: ")
+        assert shown.contains("Iterations: 1 of 3")
+    }
+}
+
 test "a failed agent gives exit code 1 and the reason" {
-    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, Fails } {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Signals.Test, std.sys.Stdio.Capture, Fails } {
         write_project()?
         assert start(Flags { iteration_limit: .None, allow_default_branch: true, allow_dirty: false })? == 1
         assert std.sys.Stdio.Capture.stdout_text()?.contains("Failed: it broke")

@@ -23,7 +23,7 @@ pub enum Command {
 
 /// Runs the command and returns the exit code.
 priv fn dispatch(command: Command) -> u8
-    needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, Refused } {
     match command {
         .Init => { bloodkeep.init.create()?; 0 },
@@ -34,7 +34,7 @@ priv fn dispatch(command: Command) -> u8
     }
 }
 
-pub fn main() -> u8 needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
     try {
         dispatch(cli.parse<Command>(std.os.args())?)?
     } catch {

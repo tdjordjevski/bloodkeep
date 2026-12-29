@@ -20,6 +20,9 @@ pub fn config() -> str {
     # `bloodkeep run --allow-default-branch` allows it for one run.
     # allow_default_branch = false
 
+    # How many seconds the agent may go without printing anything before it's stopped and the run fails.
+    # idle_timeout_seconds = ${bloodkeep.config.DEFAULT_IDLE_TIMEOUT}
+
     # The text the agent gives to say no tasks are left, which ends the run. The prompt has to tell it to.
     # completion_signal = "${bloodkeep.config.DEFAULT_COMPLETION_SIGNAL}"
 

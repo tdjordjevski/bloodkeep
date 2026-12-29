@@ -397,13 +397,7 @@ EOF
   bloodkeep run
   expect_code 0
   [ $((SECONDS - start)) -lt 10 ] || fail "took $((SECONDS - start)) seconds"
-  local pid
-  for pid in $(cat "$test_dir/agent/quiet" "$test_dir/agent/noisy"); do
-    if kill -0 "$pid" 2>/dev/null; then
-      kill -9 "$pid"
-      fail "still running: $pid"
-    fi
-  done
+  expect_stopped $(cat "$test_dir/agent/quiet" "$test_dir/agent/noisy")
 }
 
 test_run_stops_the_agent_if_nobody_reads_the_progress() {

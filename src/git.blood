@@ -70,15 +70,22 @@ pub fn changes(root: str) -> Option<Vec<str>> needs { std.sys.Process } fails { 
     if status is .Some(text) { .Some(text.lines()) } else { .None }
 }
 
-/// What `git` prints when run in `root`, or `.None` if it reports an error.
+/// How many times to run a `git` command that keeps being interrupted.
+priv const ATTEMPTS: u64 = 5
+
+/// What `git` prints when run in `root`, or `.None` if it reports an error. Ctrl-C interrupts Git as
+/// well as Bloodkeep, so an interrupted command runs again. That's safe because they only read.
 priv fn output(root: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("git")
     cmd.cwd = root.clone()
     cmd.args = args.clone()
-    try {
-        .Some(std.sys.Process.run(cmd)?.stdout)
-    } catch {
-        std.sys.Nonzero { .. } => .None,
-        _ => ?,
+    for _ in 0..ATTEMPTS {
+        let result = std.sys.Process.run_status(cmd)?
+        match result.status {
+            .Code { code } => return if code == 0 { .Some(result.stdout.clone()) } else { .None },
+            .Signal { .. } => {},
+            .Unknown => return .None,
+        }
     }
+    .None
 }

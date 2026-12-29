@@ -28,7 +28,13 @@ Claude Code's `stream-json` output reports how it finished in a `result` event. 
 From a real run with Claude Code 2.1.358 on macOS (issue #4):
 
 - **There can be several `result` events.** `claude -p` stays open after its first one while a background command runs, then takes another turn and reports again. It stopped a background `sleep` after 10 minutes.
-- **Its background commands run in their own sessions**, outside its process group, so stopping the group misses them. Claude Code stopped its own before a normal exit. Killing it outright may leave them running, which matters for cancelling (issue #8).
+- **Its background commands run in their own sessions**, outside its process group, so stopping the group misses them. Claude Code stopped its own before a normal exit.
+
+From stopping real runs with Claude Code on macOS (issue #8):
+
+- **SIGKILL leaves every command it was running**, even the one in the foreground. `IoChild.abort` sends SIGKILL.
+- **SIGTERM lets it end them**, which took about a second. The exception is a process it detached with `nohup ... &`, whose parent is gone and whose group no longer leads back to the agent.
+- **An environment variable traces detached processes**, using `ps axeww`. macOS hides the environment of its own programs, such as `tail` and `sleep`, so those can't be found this way.
 
 ## APIs that worked
 
