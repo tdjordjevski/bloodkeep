@@ -45,14 +45,14 @@ A run refuses to start if it isn't safe to. It says why and exits with code 2, w
 - **The iteration limit is reached.** It's 1 by default. Set `iteration_limit` in the config, or `--iteration-limit` for one run, which wins over the config.
 - **The agent gives the completion signal**, which means no tasks are left. The run ends once that iteration finishes. The signal is `<promise>COMPLETE</promise>` by default, and `completion_signal` changes it. Your prompt has to tell the agent when to give it, as the starter prompt does. It counts anywhere in the agent's own messages, but not in the prompt, tool calls, tool output or a subagent's messages.
 - **The agent fails.** The run ends at once, without a retry.
-- **The agent goes silent.** After 10 minutes without any output, it's stopped and the run fails. `idle_timeout_seconds` changes the time, and any output restarts it. Claude Code prints nothing while a command runs, so allow for your slowest one.
+- **The agent goes silent.** After 10 minutes without any output, it's stopped and the run fails. `idle_timeout_seconds` changes the time, and any output restarts it. A slow command doesn't count as silence, because Claude Code reports about every 30 seconds while one runs. Keep the timeout well above that.
 - **You press Ctrl-C.** See [Stop a run](#stop-a-run).
 
 Once the agent has given the completion signal, the idle timeout no longer applies. Instead, 60 seconds without output ends the iteration, with a warning, and the run succeeds.
 
 If an iteration leaves uncommitted changes, you get a warning and the run continues, so the next iteration can finish the work.
 
-An iteration ends when Claude Code exits. If the agent leaves a background command running, Claude Code waits for it, up to its own time limit of about 10 minutes. That wait is silent, so the idle timeout can end it first. After Claude Code exits, Bloodkeep stops any processes left in its process group.
+An iteration ends when Claude Code exits. If the agent leaves a background command running, Claude Code waits for it, up to its own time limit of about 10 minutes. If it prints nothing in that time, the idle timeout can end it first. After Claude Code exits, Bloodkeep stops any processes left in its process group.
 
 ### Stop a run
 

@@ -34,6 +34,7 @@ From stopping real runs with Claude Code on macOS (issue #8):
 
 - **SIGKILL leaves every command it was running**, even the one in the foreground. `IoChild.abort` sends SIGKILL.
 - **SIGTERM lets it end them**, which took about a second. The exception is a process it detached with `nohup ... &`, whose parent is gone and whose group no longer leads back to the agent.
+- **It prints a `tool_progress` event every 30 seconds while a foreground command runs**, even if the command is silent. So a slow command doesn't reach the idle timeout. What it prints while waiting for a background command wasn't checked.
 - **An environment variable traces detached processes**, using `ps axeww`. macOS hides the environment of its own programs, such as `tail` and `sleep`, so those can't be found this way.
 
 ## APIs that worked
