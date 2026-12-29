@@ -19,7 +19,7 @@ var goesSilent = newAgent(func(a *agent) {
 	a.commit("one", "Add one")
 	a.write("two", "unfinished\n")
 	a.startSleeper()
-	a.sleepForever()
+	a.hang()
 })
 
 func TestStopAnAgentThatGoesSilent(t *testing.T) {
@@ -57,8 +57,6 @@ func TestStopWaitsWhileThereIsAnyOutput(t *testing.T) {
 	w.bloodkeep("run").expectCode(0)
 }
 
-const completionSignal = "<promise>COMPLETE</promise>"
-
 var takesLongToFinish = newAgent(func(a *agent) {
 	a.say(completionSignal)
 	time.Sleep(8 * time.Second)
@@ -79,7 +77,7 @@ func TestStopIgnoresTheIdleTimeoutAfterTheCompletionSignal(t *testing.T) {
 var lingers = newAgent(func(a *agent) {
 	a.say(completionSignal)
 	a.startSleeper()
-	a.sleepForever()
+	a.hang()
 })
 
 // Takes a minute, because the wait can't be changed. So it starts before the tests that run in
@@ -108,7 +106,7 @@ var startsEverything = newAgent(func(a *agent) {
 	a.startCommand()
 	a.startDetached()
 	a.save("ready", "")
-	a.sleepForever()
+	a.hang()
 })
 
 func TestStopOnCtrlCEndsEverythingAndKeepsTheWork(t *testing.T) {
@@ -184,7 +182,7 @@ func TestStopOnCtrlCEndsAnAgentThatIgnoresIt(t *testing.T) {
 var sleeps = newAgent(func(a *agent) {
 	a.startSleeper()
 	a.save("ready", "")
-	a.sleepForever()
+	a.hang()
 })
 
 func TestStopOnARequestToTerminate(t *testing.T) {
@@ -256,5 +254,6 @@ func TestStopWarnsIfItCannotLookForLeftoverProcesses(t *testing.T) {
 	w.install("ps")
 	r := w.bloodkeep("run")
 	r.expectCode(1)
+	r.expectOut("printed nothing for 1 second,")
 	r.expectErr("warning: couldn't check for processes")
 }

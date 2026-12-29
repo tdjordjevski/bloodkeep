@@ -5,7 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -170,7 +170,7 @@ func (w *workspace) start(args ...string) *running {
 func (w *workspace) startCommand(cmd *exec.Cmd) *running {
 	w.t.Helper()
 	w.runs++
-	base := filepath.Join(w.dir, "output"+itoa(w.runs))
+	base := filepath.Join(w.dir, "output"+strconv.Itoa(w.runs))
 	r := &running{w: w, cmd: cmd, outPath: base + ".out", errPath: base + ".err", done: make(chan struct{})}
 	cmd.Dir = w.cwd
 	cmd.Env = w.environment()
@@ -193,7 +193,7 @@ func (w *workspace) startCommand(cmd *exec.Cmd) *running {
 	go func() {
 		_ = cmd.Wait()
 		r.took = time.Since(started)
-		_ = os.Remove(filepath.Join(w.dir, "processes", itoa(pid)))
+		_ = os.Remove(processFile(w.dir, pid))
 		close(r.done)
 	}()
 	return r
@@ -405,12 +405,17 @@ func readAny(path string) string {
 	return string(content)
 }
 
-// skipOnWindows skips a test there, and has the suite report it even without -v.
+// skipOnWindows skips a test that doesn't apply there.
 func skipOnWindows(t *testing.T, reason string) {
 	t.Helper()
-	if runtime.GOOS != "windows" {
-		return
+	if onWindows {
+		skip(t, reason)
 	}
+}
+
+// skip skips a test, and has the suite report it even without -v.
+func skip(t *testing.T, reason string) {
+	t.Helper()
 	skipped.Lock()
 	skipped.lines = append(skipped.lines, t.Name()+": "+reason)
 	skipped.Unlock()

@@ -99,8 +99,14 @@ func pressCtrlCInConsoleOf(pid int) error {
 	return nil
 }
 
-// guard is never needed, because the job does this.
-func guard(string) {}
+// cleanUpWhenSuiteEnds is never needed, because the job ends everything.
+func cleanUpWhenSuiteEnds(string) {}
+
+func kill(pid int) {
+	if process, err := os.FindProcess(pid); err == nil {
+		_ = process.Kill()
+	}
+}
 
 // startTime says when a process started, or "" if it isn't running.
 func startTime(pid int) string {

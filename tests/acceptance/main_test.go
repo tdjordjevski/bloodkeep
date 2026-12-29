@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -114,6 +113,8 @@ func prepare() error {
 	suite.env = append(suite.env,
 		"GIT_CONFIG_GLOBAL="+config,
 		"GIT_CONFIG_NOSYSTEM=1",
+		// Git looks for the user's ignore and attributes files here. The tests' folder has none.
+		"XDG_CONFIG_HOME="+suite.root,
 		"GIT_CEILING_DIRECTORIES="+suite.root,
 		"GIT_TERMINAL_PROMPT=0",
 	)
@@ -139,7 +140,7 @@ func findBloodkeep(path string) (string, error) {
 
 // executable adds the ending that programs have on this system.
 func executable(name string) string {
-	if runtime.GOOS == "windows" {
+	if onWindows {
 		return name + ".exe"
 	}
 	return name

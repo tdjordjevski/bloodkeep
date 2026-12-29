@@ -26,6 +26,8 @@ const (
 // ctrlCRequest is the file by which a fake asks its test to press Ctrl-C.
 const ctrlCRequest = "press-ctrl-c"
 
+const completionSignal = "<promise>COMPLETE</promise>"
+
 // What a successful agent prints last.
 const success = `{"type":"result","subtype":"success","is_error":false,"result":"All done.","permission_denials":[]}`
 
@@ -52,7 +54,7 @@ func actAsFake() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "fake-guardian":
-			guard(os.Args[2])
+			cleanUpWhenSuiteEnds(os.Args[2])
 			os.Exit(0)
 		case "fake-ctrl-c":
 			pid, err := strconv.Atoi(os.Args[2])
@@ -129,8 +131,9 @@ func startRecorded(dir string, cmd *exec.Cmd) error {
 func askForCtrlC(dir string) {
 	request := filepath.Join(dir, ctrlCRequest)
 	exitIf(os.WriteFile(request, nil, 0o644))
+	// Often, so that an agent exits right after the press.
 	for exists(request) {
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -213,7 +216,11 @@ func (a *agent) useBash(command string) {
 
 // finish reports success, and the commands that auto mode blocked.
 func (a *agent) finish(message string, blocked ...string) {
-	denials := []any{}
+	if len(blocked) == 0 {
+		a.event("result", "subtype", "success", "is_error", false, "result", message)
+		return
+	}
+	var denials []any
 	for _, command := range blocked {
 		denials = append(denials, map[string]any{"tool_name": "Bash", "tool_use_id": "t", "tool_input": map[string]any{"command": command}})
 	}
@@ -259,11 +266,13 @@ func (a *agent) startSleeper() { a.start(sleeperCommand(a.dir)) }
 
 // startCommand starts a command with a child, in a group of its own, as Claude Code does. Returns once both run.
 func (a *agent) startCommand() {
-	before := a.processes()
+	before := len(processFiles(a.dir))
 	cmd := startFake(a.dir, "fake-parent")
 	ownGroup(cmd)
 	a.start(cmd)
-	a.waitForProcesses(before + 2)
+	for len(processFiles(a.dir)) < before+2 {
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // startDetached leaves a process running that has lost its parent, and whose group doesn't lead back to
@@ -274,23 +283,10 @@ func (a *agent) startDetached() {
 	a.check(cmd.Run())
 }
 
-func (a *agent) processes() int {
-	files, err := filepath.Glob(filepath.Join(a.dir, "processes", "*"))
-	a.check(err)
-	return len(files)
-}
-
-func (a *agent) waitForProcesses(count int) {
-	for a.processes() < count {
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
 // program is the path of the fake `claude` itself.
 func (a *agent) program() string { return filepath.Join(a.dir, "bin", executable("claude")) }
 
-func (a *agent) sleepForever() { time.Sleep(5 * time.Minute) }
-
-func itoa(n int) string { return strconv.Itoa(n) }
+// hang does nothing for longer than any test lasts.
+func (a *agent) hang() { time.Sleep(5 * time.Minute) }
 
 var onWindows = runtime.GOOS == "windows"

@@ -81,7 +81,7 @@ func TestRunIterationLimitFlagWinsOverTheConfig(t *testing.T) {
 
 var completesSecond = newAgent(func(a *agent) {
 	if a.iteration == 2 {
-		a.say("Nothing left.\n<promise>COMPLETE</promise>")
+		a.say("Nothing left.\n" + completionSignal)
 		time.Sleep(500 * time.Millisecond)
 		a.save("late", "")
 	}
@@ -103,7 +103,7 @@ func TestRunEndsAfterTheIterationThatGivesTheCompletionSignal(t *testing.T) {
 
 var givesAnotherSignal = newAgent(func(a *agent) {
 	if a.iteration < 2 {
-		a.finish("<promise>COMPLETE</promise>")
+		a.finish(completionSignal)
 	} else {
 		a.finish("NO TASKS LEFT")
 	}
@@ -121,10 +121,10 @@ func TestRunUsesTheConfiguredCompletionSignal(t *testing.T) {
 
 var mentionsTheSignal = newAgent(func(a *agent) {
 	a.print(`{"type":"user","message":{"content":"Say <promise>COMPLETE</promise> at the end"}}`)
-	a.useBash("echo <promise>COMPLETE</promise>")
+	a.useBash("echo " + completionSignal)
 	a.print(`{"type":"user","message":{"content":[{"type":"tool_result","content":"<promise>COMPLETE</promise>"}]}}`)
-	a.print("<promise>COMPLETE</promise>")
-	a.warn("<promise>COMPLETE</promise>")
+	a.print(completionSignal)
+	a.warn(completionSignal)
 	a.succeed()
 })
 
@@ -158,20 +158,27 @@ func TestRunStopsAtTheFirstAgentError(t *testing.T) {
 
 // breakages are ways for an agent to make the next one impossible to start.
 var breakages = []struct {
-	name    string
-	windows bool
-	unix    bool
+	name string
+	// notHere is why this doesn't apply to this system, or "".
+	notHere string
 	do      func(*agent)
 }{
-	{"claude is deleted", false, true, func(a *agent) { a.check(os.Remove(a.program())) }},
-	{"claude is not executable", false, true, func(a *agent) {
+	{"claude is deleted", only(!onWindows, "Windows can't delete a running program"), func(a *agent) { a.check(os.Remove(a.program())) }},
+	{"claude is not executable", only(!onWindows, "Windows has no executable bit"), func(a *agent) {
 		// A new file, because other tests share the program.
 		a.check(os.Remove(a.program()))
 		a.check(os.WriteFile(a.program(), nil, 0o644))
 	}},
-	// Windows can't delete a running program, but it can rename one. It has no executable bit.
-	{"claude is renamed", true, false, func(a *agent) { a.check(os.Rename(a.program(), a.program()+".gone")) }},
-	{"the logs are deleted", true, true, func(a *agent) { a.check(os.RemoveAll(".bloodkeep/logs")) }},
+	{"claude is renamed", only(onWindows, "deleting it covers this, except on Windows"), func(a *agent) { a.check(os.Rename(a.program(), a.program()+".gone")) }},
+	{"the logs are deleted", "", func(a *agent) { a.check(os.RemoveAll(".bloodkeep/logs")) }},
+}
+
+// only is the reason not to do something, unless it applies here.
+func only(applies bool, reason string) string {
+	if applies {
+		return ""
+	}
+	return reason
 }
 
 const envBreakage = "FAKE_BREAKAGE"
@@ -192,10 +199,10 @@ var breaksTheNextStart = newAgent(func(a *agent) {
 func TestRunStillReportsIfTheNextIterationCannotStart(t *testing.T) {
 	t.Parallel()
 	for _, breakage := range breakages {
-		if onWindows && !breakage.windows || !onWindows && !breakage.unix {
-			continue
-		}
 		t.Run(breakage.name, func(t *testing.T) {
+			if breakage.notHere != "" {
+				skip(t, breakage.notHere)
+			}
 			w := newProject(t)
 			w.use(breaksTheNextStart)
 			w.env = append(w.env, envBreakage+"="+breakage.name)
@@ -458,7 +465,7 @@ var speaksLater = newAgent(func(a *agent) {
 	time.Sleep(500 * time.Millisecond)
 	a.say("hello")
 	time.Sleep(5 * time.Second)
-	a.save("finished", "")
+	a.save("late", "")
 })
 
 func TestRunStopsTheAgentIfNobodyReadsTheProgress(t *testing.T) {
@@ -475,7 +482,7 @@ func TestRunStopsTheAgentIfNobodyReadsTheProgress(t *testing.T) {
 	w.check(reader.Close())
 	run.wait()
 	w.expectStopped(1)
-	if exists(w.agentFile("finished")) {
+	if exists(w.agentFile("late")) {
 		t.Fatal("the agent wasn't stopped")
 	}
 }

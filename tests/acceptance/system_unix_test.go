@@ -3,6 +3,7 @@
 package acceptance
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -35,10 +36,16 @@ func endProcessesWithSuite(root string) (release func(), err error) {
 	}, nil
 }
 
-// guard waits for the test program to end, which closes this one's input, then cleans up.
-func guard(root string) {
+// cleanUpWhenSuiteEnds waits for the test program to end, which closes this one's input.
+func cleanUpWhenSuiteEnds(root string) {
 	_, _ = io.Copy(io.Discard, os.Stdin)
 	cleanUp(root)
+}
+
+// kill ends a process and the group it leads, which may have a member that wasn't recorded yet.
+func kill(pid int) {
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	_ = syscall.Kill(pid, syscall.SIGKILL)
 }
 
 // ownConsole gives a program its own process group, as a terminal does, so that Ctrl-C reaches all of it
@@ -59,8 +66,9 @@ func startTime(pid int) string {
 	cmd := exec.Command("/bin/ps", "-o", "stat=", "-o", "lstart=", "-p", strconv.Itoa(pid))
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	output, err := cmd.Output()
-	if err != nil {
-		return ""
+	if exit := (*exec.ExitError)(nil); err != nil && !errors.As(err, &exit) {
+		// Not "", or a process that's still running would seem to have ended.
+		panic(fmt.Sprintf("can't run ps: %v", err))
 	}
 	state, started, _ := strings.Cut(strings.TrimSpace(string(output)), " ")
 	// A zombie has ended.
