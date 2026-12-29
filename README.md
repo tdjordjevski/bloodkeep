@@ -176,25 +176,30 @@ Settings are in `.bloodkeep/config.toml`. A run won't start if one is unknown or
 | 2 | Nothing was started, because the command, the settings, the prompt's placeholders, a path to copy or something on your machine isn't right, or it wasn't safe to start |
 | 130 | You cancelled the run |
 
-`bloodkeep --help` lists the commands and flags.
+`bloodkeep --help` lists the commands, and `bloodkeep run --help` lists the flags.
 
 ## Build
 
-On macOS 15 or later (arm64) you need Clang 16 or later, which comes with the Xcode Command Line Tools, and [Blood](https://blood-lang.org) 0.0.25. With [mise](https://mise.jdx.dev) [activated in your shell](https://mise.jdx.dev/getting-started.html), `mise install` gets the right version of Blood.
+You need [Blood](https://blood-lang.org) 0.0.25. With [mise](https://mise.jdx.dev) [activated in your shell](https://mise.jdx.dev/getting-started.html), which is Git Bash on Windows, `mise install` gets the right version.
+
+On macOS 15 or later (arm64) you also need Clang 16 or later, which comes with the Xcode Command Line Tools.
 
 ```sh
 mise install
 blood build -o out/bloodkeep
 ```
 
-On Windows 10 or 11 (x86-64) you need Blood 0.0.25, Clang 16 or later, `lld-link`, and the Visual Studio C++ tools with a Windows SDK. If Visual Studio's own Clang is installed, it includes `lld-link`, but its folder isn't on your PATH by default. For Visual Studio 2026 Community, in Git Bash:
+On Windows 10 or 11 (x86-64, with a processor that has AVX2) you also need Git, Clang 16 or later, `lld-link`, and the Visual Studio C++ tools with a Windows SDK. If Visual Studio's own Clang is installed, it includes `lld-link`, but its folder isn't on your PATH by default. For Visual Studio 2026 Community, in Git Bash:
 
 ```sh
 export PATH="/c/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin:$PATH"
+mise install
 blood build -o out/bloodkeep.exe
 ```
 
 ## Test
+
+The commands are the same on macOS and Windows. On Windows, run them in the Git Bash window you built in, or set PATH there again first.
 
 ```sh
 blood test                                  # logic tests, written in Blood
