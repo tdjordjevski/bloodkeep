@@ -1,0 +1,26 @@
+/// The `bloodkeep` command line.
+namespace bloodkeep
+
+/// The request can't go ahead as given: bad input, or unsafe to start. Exits with 2.
+pub struct Refused { pub reason: str }
+
+priv fn dispatch(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Refused } {
+    if args.len() == 1 && args[0] == "init" { return bloodkeep.init.create()? }
+    fail Refused { reason: "usage: bloodkeep init" }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        dispatch(std.os.args())?
+        0
+    } catch {
+        Refused { reason } => {
+            std.sys.Stdio.eprintln("bloodkeep: $reason")
+            2
+        },
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("bloodkeep: $path: $kind")
+            1
+        },
+    }
+}

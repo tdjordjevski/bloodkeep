@@ -1,0 +1,46 @@
+/// `bloodkeep init`: creates `.bloodkeep/` at the top of a Git repo.
+namespace bloodkeep.init
+
+pub fn create() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, bloodkeep.Refused } {
+    let root = bloodkeep.git.root()?
+    let dir = std.path.join(root, ".bloodkeep")
+    create_new_dir(dir)?
+    write_files(dir)?
+    std.sys.Stdio.write_out(next_steps(root))?
+}
+
+/// Fills the new `dir`, or removes it if that fails so that `init` can be tried again.
+priv fn write_files(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    errdefer remove_quietly(dir)
+    std.sys.write_text(std.path.join(dir, "config.toml"), bloodkeep.templates.config())?
+    std.sys.write_text(std.path.join(dir, "prompt.md"), bloodkeep.templates.prompt())?
+    std.sys.write_text(std.path.join(dir, ".gitignore"), bloodkeep.templates.gitignore())?
+}
+
+priv fn remove_quietly(dir: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(dir) ?? () }
+
+/// Creates `dir`, refusing if anything is already there. Creating it is the check, so nothing can slip in between.
+priv fn create_new_dir(dir: str) needs { std.sys.Fs } fails { std.sys.IoError, bloodkeep.Refused } {
+    std.sys.Fs.create_dir(dir) catch {
+        std.sys.IoError { kind, .. } if kind == .Exists => fail bloodkeep.Refused {
+            reason: "$dir already exists. Nothing was changed.",
+        },
+        _ => ?,
+    }
+}
+
+priv fn next_steps(root: str) -> str {
+    """
+    Created .bloodkeep/ in $root
+
+    Next:
+      1. Edit .bloodkeep/prompt.md to suit this project. It tells the agent where to find tasks and how to finish one.
+      2. Check the settings in .bloodkeep/config.toml.
+      3. Commit the new files before the first run, because a run won't start with uncommitted changes.
+         From the top of the repo:
+
+           git add .bloodkeep
+           git commit -m "Set up Bloodkeep"
+
+    """
+}

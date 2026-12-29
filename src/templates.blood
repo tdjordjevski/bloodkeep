@@ -1,0 +1,56 @@
+/// The files `bloodkeep init` writes.
+namespace bloodkeep.templates
+
+pub fn config() -> str {
+    """
+    # Bloodkeep settings.
+
+    # Where the agent runs. "none" means directly on this machine, with your access.
+    # Bloodkeep has no other option yet.
+    sandbox = "none"
+
+    """
+}
+
+pub fn prompt() -> str {
+    """
+    # Complete one task
+
+    You are working unattended in this repo. Nobody can answer questions, so make sensible decisions and explain them in your commit message.
+
+    ## Open issues
+
+    !`gh issue list --state open --limit 100 --json number,title,labels`
+
+    ## Recent commits
+
+    !`git log --oneline -n 50`
+
+    ## What to do
+
+    1. Choose one open issue that is ready to work on. Skip any that a recent commit already completes.
+    2. Read all of it with `gh issue view NUMBER --comments`.
+    3. Make the change, then run the project's tests and checks.
+    4. Commit your work to the current branch. Include the issue number in the message.
+
+    Complete only one task, then stop. You will be started again for the next one.
+
+    ## When no tasks are left
+
+    If there is nothing left to work on, either now or after your commit, end your reply with this completion signal:
+
+    <promise>COMPLETE</promise>
+
+    It ends the run, so leave it out if any task is left.
+
+    """
+}
+
+pub fn gitignore() -> str {
+    """
+    /logs/
+    /worktrees/
+    *.lock
+
+    """
+}

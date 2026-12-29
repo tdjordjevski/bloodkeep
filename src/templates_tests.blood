@@ -1,0 +1,6 @@
+namespace bloodkeep.templates
+
+test "the starter config is valid TOML that turns the sandbox off" {
+    let config = toml.parse(config())?
+    assert config.get_str("sandbox") == .Some("none")
+}

@@ -1,0 +1,19 @@
+/// Questions about the Git repo, answered by the `git` command.
+namespace bloodkeep.git
+
+/// The top folder of the checkout that contains the current directory.
+pub fn root() -> str needs { std.sys.Process } fails { std.sys.IoError, bloodkeep.Refused } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["rev-parse", "--show-toplevel"]
+    try {
+        std.sys.Process.run(cmd)?.stdout.trim()
+    } catch {
+        std.sys.Nonzero { output } => fail bloodkeep.Refused {
+            reason: "this needs to run inside a Git repo's checkout. Git said:\n${output.stderr.trim()}",
+        },
+        std.sys.IoError { kind, .. } if kind == .NotFound => fail bloodkeep.Refused {
+            reason: "can't find `git`. Install it and check that it's on your PATH.",
+        },
+        _ => ?,
+    }
+}
