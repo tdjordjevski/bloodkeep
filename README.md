@@ -176,7 +176,7 @@ Settings are in `.bloodkeep/config.toml`. A run won't start if one is unknown or
 | 2 | Nothing was started, because the command, the settings, the prompt's placeholders, a path to copy or something on your machine isn't right, or it wasn't safe to start |
 | 130 | You cancelled the run |
 
-`bloodkeep --help` lists the commands and flags.
+`bloodkeep --help` lists the commands, and `bloodkeep run --help` lists the flags.
 
 ## Build
 
@@ -187,18 +187,21 @@ mise install
 blood build -o out/bloodkeep
 ```
 
-On Windows 10 or 11 (x86-64) you need Blood 0.0.25, Clang 16 or later, `lld-link`, and the Visual Studio C++ tools with a Windows SDK. If Visual Studio's own Clang is installed, it includes `lld-link`, but its folder isn't on your PATH by default. For Visual Studio 2026 Community, in Git Bash:
+On Windows 10 or 11 (x86-64) you need Git, Blood 0.0.25, Clang 16 or later, `lld-link`, and the Visual Studio C++ tools with a Windows SDK. `mise install` gets Blood there too. If Visual Studio's own Clang is installed, it includes `lld-link`, but its folder isn't on your PATH by default. For Visual Studio 2026 Community, in Git Bash:
 
 ```sh
 export PATH="/c/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin:$PATH"
+mise install
 blood build -o out/bloodkeep.exe
 ```
 
 ## Test
 
+The commands are the same on macOS and Windows. On Windows, run them in the Git Bash window you built in.
+
 ```sh
 blood test                                  # logic tests, written in Blood
-go test -C tests/acceptance -count=1        # acceptance tests, written in Go, against out/bloodkeep
+go test -C tests/acceptance -count=1        # acceptance tests, written in Go, against out/bloodkeep (.exe on Windows)
 ```
 
 The acceptance tests run a built executable in temporary repos, so build first or you'll test an old one. They need Go 1.27, which `mise install` also gets. Bloodkeep itself doesn't. They take a little over a minute, because one test waits for a fixed time limit and the others run alongside it.
