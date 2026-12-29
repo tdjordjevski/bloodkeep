@@ -53,8 +53,7 @@ pub fn run(iteration: bloodkeep.agent.Iteration, cancel: std.sys.SignalWatcher) 
         cmd.args.push("--model")
         cmd.args.push(model.clone())
     }
-    // Windows has a Job Object for this, and a few variables there that a copy would lose.
-    if !(std.os.target() is .Windows) { cmd.env = .Some(bloodkeep.processes.marked_env(iteration.run_id)) }
+    bloodkeep.processes.mark(mut cmd, iteration.run_id)
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
         std.sys.IoError { kind, .. } if kind == .NotFound => fail bloodkeep.Refused {
             reason: "can't find `claude`. Install Claude Code and check that it's on your PATH.",

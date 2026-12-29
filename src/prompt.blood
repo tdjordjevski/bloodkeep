@@ -156,7 +156,7 @@ pub fn expand(parts: Vec<Part>, shell: bloodkeep.bash.Shell, dir: str, cancel: s
             .Command(command) => match bloodkeep.bash.run(shell, command, dir, cancel)? {
                 .Cancelled => return .Cancelled,
                 .Exited { exit, output, errors } => {
-                    if !(exit is .Code(0)) { return .Failed(bloodkeep.bash.failure("a command in the prompt", command, exit, errors)) }
+                    if !(exit is .Code(0)) { return .Failed(bloodkeep.bash.failure("a command in the prompt", command, exit, [errors.clone()])) }
                     prompt.push(output.trim_end_view())
                 },
             },

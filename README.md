@@ -108,7 +108,7 @@ setup_command = "npm ci"
 **`setup_command`** runs in Bash at the top of the worktree, once, after the files are copied and before the first iteration. It gets no input.
 
 - **If it fails**, no agent starts. The run shows the end of what it printed and exits with code 1.
-- **There's no time limit.** Ctrl-C stops it and everything it started.
+- **There's no time limit.** Ctrl-C stops it and everything it started, with [one exception on macOS](#stop-a-run).
 - **When it ends**, any processes left in its process group are stopped, so it can't leave a server running with `&`.
 - **If it changes files that Git tracks**, such as a lock file, those are uncommitted changes in the worktree.
 
@@ -148,7 +148,7 @@ However a run ends, its commits and uncommitted changes are kept. In worktree mo
 
 Two things can keep running on macOS:
 
-- **A macOS built-in program that the agent detached**, such as `nohup tail -f log &`. Once detached, it can't be traced to the agent, because macOS hides the details of its own programs. Programs you installed, such as Node, are found and stopped.
+- **A macOS built-in program that the agent or a command of yours detached**, such as `nohup tail -f log &`. Once detached, it can't be traced to the run, because macOS hides the details of its own programs. Programs you installed, such as Node, are found and stopped.
 - **The agent itself, if you close the terminal window or Bloodkeep crashes.** Press Ctrl-C first.
 
 ### Settings

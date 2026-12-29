@@ -40,7 +40,7 @@ priv struct Tally {
 
 /// Runs iterations until an agent gives the completion signal or fails, the limit is reached or the
 /// user cancels. Refuses if it isn't safe to begin.
-/// Returns the exit code: 0 if every agent succeeded, 1 if one failed, 130 if the run was cancelled.
+/// Returns the exit code: 0 if every agent succeeded, 1 if one or the setup failed, 130 if the run was cancelled.
 pub fn start(flags: Flags) -> u8
     needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, bloodkeep.Refused } {
@@ -82,11 +82,14 @@ pub fn start(flags: Flags) -> u8
     }
     errdefer give_up(root, tree, cancel)
     if prepares && tree is .Some(made) {
+        let before = bloodkeep.git.head(work_dir)?
         match bloodkeep.setup.prepare(root, made.dir, config, shell, cancel)? {
             .Ready => {},
             .Failed(error) => ending = .Failed { error: error.clone() },
             .Cancelled => ending = .Cancelled,
         }
+        // The setup command can commit too, and that's merged with the rest.
+        if bloodkeep.git.commits_since(work_dir, before)? is .Some(made_there) { add_new(mut tally.commits, made_there) }
     }
     while ending is .LimitReached && tally.iterations < limit {
         let before = bloodkeep.git.head(work_dir)?

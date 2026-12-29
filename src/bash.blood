@@ -7,7 +7,7 @@ priv const RUN_INPUT: str = "IFS= read -r -d '' script; eval \"$$script\""
 
 /// How to run Bash for a run.
 pub struct Shell {
-    /// The Bash to use, which `find` returned.
+    /// The Bash to use, which `find` returned, or "" if the run has no commands.
     pub program: str,
     /// Marks everything that its commands start.
     pub run_id: str,
@@ -43,19 +43,22 @@ pub fn run(shell: Shell, script: str, dir: str, cancel: std.sys.SignalWatcher) -
     }
 }
 
-/// How much of what a failed command printed to show, in bytes.
+/// How much of each output of a failed command to show, in bytes.
 priv const PRINTED_TAIL: u64 = 2000
 
-/// Describes how `script` failed. `name` says whose command it is, and `printed` is what it printed about that.
-pub fn failure(name: str, script: str, exit: std.sys.Exit, printed: str) -> str {
+/// Describes how `script` failed. `name` says whose command it is, and `outputs` are what it printed.
+pub fn failure(name: str, script: str, exit: std.sys.Exit, outputs: Vec<str>) -> str {
     let how = match exit {
         .Code { code } => "exited with code $code",
         .Signal { number } => "was stopped by signal $number",
         .Unknown => "ended in an unknown way",
     }
-    let from = if printed.len() > PRINTED_TAIL { printed.floor_char_boundary(printed.len() - PRINTED_TAIL) } else { 0 }
-    let shown = bloodkeep.text.printable(printed[from..]).trim()
     let out = "$name $how:\n  ${bloodkeep.text.printable(script)}"
-    if shown != "" { out.push("\n\n$shown") }
+    // Each has its own limit, so that many warnings in one can't hide an error in the other.
+    for printed in outputs {
+        let from = if printed.len() > PRINTED_TAIL { printed.floor_char_boundary(printed.len() - PRINTED_TAIL) } else { 0 }
+        let shown = bloodkeep.text.printable(printed[from..]).trim()
+        if shown != "" { out.push("\n\n$shown") }
+    }
     out
 }

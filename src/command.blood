@@ -46,13 +46,11 @@ pub fn run(cmd: std.sys.Command, input: str, cancel: std.sys.SignalWatcher, on_c
 /// also stops what has left the command's process group. `run_id` marks what it starts.
 pub fn run_marked(cmd: std.sys.Command, input: str, run_id: str, cancel: std.sys.SignalWatcher) -> Ending
     needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
-    let on_windows = std.os.target() is .Windows
     let marked = cmd.clone()
-    // Windows has a Job Object for this, and a few variables there that a copy would lose.
-    if !on_windows { marked.env = .Some(bloodkeep.processes.marked_env(run_id)) }
+    bloodkeep.processes.mark(mut marked, run_id)
     let child = std.sys.spawn_io(marked, std.sys.SpawnOptions.piped())?
     let ended = try follow(mut child, input, cancel, .Stop)
-    if on_windows || ended is .Ok(.Exited { .. }) {
+    if std.os.target() is .Windows || ended is .Ok(.Exited { .. }) {
         child.abort()
     } else {
         // Before anything ends, because a process whose parent has ended can't be traced to the command.

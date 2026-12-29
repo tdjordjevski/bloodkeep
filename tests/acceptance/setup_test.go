@@ -83,6 +83,21 @@ func TestSetupCopiesIntoAFolderThatGitTracks(t *testing.T) {
 	w.expectNothingLeft()
 }
 
+// Go's module cache is like this, for example.
+func TestSetupCopiesReadOnlyFilesAndFoldersAndStillCleansUp(t *testing.T) {
+	skipOnWindows(t, "Windows has no read-only folders")
+	w := newSetupProject(t, savesWhatItFinds, `copy_to_worktree = ["cache.tmp", "cache.tmp/key"]`)
+	w.write("cache.tmp/deep/entry", "cached\n")
+	w.write("cache.tmp/key", "")
+	w.check(os.Chmod(w.path("cache.tmp/key"), 0o400))
+	w.check(os.Chmod(w.path("cache.tmp/deep"), 0o500))
+	// Or the test's own files couldn't be deleted.
+	t.Cleanup(func() { _ = os.Chmod(w.path("cache.tmp/deep"), 0o700) })
+	w.bloodkeep("run").expectCode(0)
+	expectEqual(t, "the copied file", readAny(w.agentFile("cache.tmp-deep-entry")), "cached\n")
+	w.expectNothingLeft()
+}
+
 func TestSetupRefusesPathsItCannotCopy(t *testing.T) {
 	t.Parallel()
 	outside := "/etc/hosts"
@@ -139,6 +154,21 @@ func TestSetupThatFailsEndsTheRun(t *testing.T) {
 	r.expectOut("Failed: the setup command exited with code 3", "\nto output\n", "\nto errors\n", "Iterations: 0 of 2")
 	w.expectNoAgent()
 	w.expectNothingLeft()
+}
+
+func TestSetupErrorIsNotLostAmongWarnings(t *testing.T) {
+	w := newSetupProject(t, succeeds, `setup_command = "echo the reason; printf '%05000d' 0 >&2; exit 1"`)
+	r := w.bloodkeep("run")
+	r.expectCode(1)
+	r.expectOut("\nthe reason\n")
+}
+
+func TestSetupCommitsAreInTheSummary(t *testing.T) {
+	w := newSetupProject(t, succeeds, `setup_command = "git commit -q --allow-empty -m 'Set up'"`)
+	r := w.bloodkeep("run")
+	r.expectCode(0)
+	r.expectOut("Set up", "Merged into `work`")
+	expectLacks(t, r.out, "Commits: none")
 }
 
 // It may be worth a look, and cleaning up never discards changes.

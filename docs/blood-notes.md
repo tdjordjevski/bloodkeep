@@ -25,7 +25,7 @@ What to build is in the spec (issue #1) and its tickets. For the language itself
 8. **Give Bash a script through its input, not as an argument.** Windows programs and Git Bash read quotes in arguments differently. `src/bash.blood` has a fixed argument that reads the script and runs it with `eval`, which also leaves the script's own commands without input.
 9. **Give Git a process group of its own while it changes something.** Otherwise Ctrl-C interrupts it halfway, for example during a merge. `src/command.blood` does this with `spawn_io`, which also shields the command on Windows. `Process.run` doesn't, so use it only for commands that can safely run again.
 10. **`git merge` replaces ignored files without asking**, and with `merge.autoStash` it can leave uncommitted changes in conflict but still exit with 0. So check for the first and turn off the second.
-11. **`git worktree add` can fail and still leave its branch or folder behind**, for example when a filter or the `post-checkout` hook fails. `git worktree remove` can delete its own record but not the folder, if a program on Windows still has it open.
+11. **`git worktree add` can fail and still leave its branch or folder behind**, for example when a filter or the `post-checkout` hook fails. `git worktree remove` can delete its own record but not the folder, if a program on Windows still has it open or a folder in it is read-only.
 
 `spikes/windows/` has working examples of 1 to 7 except recovering from a failed worktree, plus a fake agent and a launcher for it. It passed on Windows 10 (issue #2).
 
@@ -57,7 +57,7 @@ The skill barely covers `spawn_io`. In the Blood repo, read `std/sys/process/cap
 - `std.rt.*` isn't available to user code. Use `std.sys.Clock` for time and sleeping.
 - A closure type can't name its own failure set.
 - `try` wraps only one kind of failure in a `Result`. For a call with several, use `let x: Option<T> = try ...` or catch them.
-- `std.sys.Fs.symlink` fails on Windows, and `copy_file` never follows a link. `src/setup.blood` copies folders with `cp` in Bash instead.
+- `std.sys.Fs.symlink` fails on Windows, and `copy_file` never follows a link. `src/setup.blood` copies with `cp` in Bash instead.
 - `spawn_io` works only with the real process layer, so tests can't fake it. Wrap agent runs in our own service and fake that.
 - `pkg/git` is read-only. Call the `git` command for worktrees, commits and merges.
 
