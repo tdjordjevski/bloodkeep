@@ -124,8 +124,6 @@ go test -C tests/acceptance -count=1 -bloodkeep=path/to/bloodkeep  # another exe
 - **The real Claude Code** can't be started. The tests use a fake `claude`, and take the real one off PATH. They don't use your Git settings either.
 - **New tests** go in `tests/acceptance/*_test.go`. Start each with `newProject`, `newRepo` or `newWorkspace`, which give it a folder of its own and run it in parallel. What a fake agent does is a Go function, made with `newAgent`.
 
-The older Bash version of these tests, `tests/acceptance.sh out/bloodkeep`, stays until the Go one has passed on macOS as well as Windows. Don't add tests to it.
-
 Before committing, also run `blood check` and `blood lint`.
 
 ## Credits
