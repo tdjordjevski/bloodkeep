@@ -9,6 +9,9 @@ pub fn config() -> str {
     # Bloodkeep has no other option yet.
     sandbox = "none"
 
+    # The model Claude Code uses. Leave this out to use its default.
+    # model = "opus"
+
     """
 }
 

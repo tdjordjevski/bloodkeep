@@ -1,0 +1,63 @@
+/// `bloodkeep run`: starts the agent on the project's prompt and reports what it did.
+namespace bloodkeep.run
+
+/// Returns the exit code: 0 if the agent succeeded, 1 if it failed.
+pub fn start() -> u8
+    needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, bloodkeep.Refused } {
+    let root = bloodkeep.git.root()?
+    let dir = std.path.join(root, ".bloodkeep")
+    let config = bloodkeep.config.parse(read_required(dir, "config.toml")?)?
+    let prompt = read_required(dir, "prompt.md")?
+    if prompt.trim() == "" { fail bloodkeep.Refused { reason: ".bloodkeep/prompt.md is empty. Tell the agent what to do there." } }
+
+    let logs = std.path.join(dir, "logs")
+    std.sys.Fs.make_dir_all(logs)?
+    let log_name = "${timestamp()}.log"
+    let shown_log = ".bloodkeep/logs/$log_name"
+    std.sys.Stdio.write_out("Starting Claude Code. Its full output goes to $shown_log\n")?
+    let before = bloodkeep.git.head(root)?
+    let outcome = bloodkeep.agent.Agent.run(bloodkeep.agent.Job {
+        prompt, model: config.model, dir: root.clone(), log_path: std.path.join(logs, log_name),
+    })?
+    let commits = bloodkeep.git.commits_since(root, before)?
+    std.sys.Stdio.write_out(summary(outcome, commits, shown_log))?
+    if outcome.error.is_some() { 1 } else { 0 }
+}
+
+/// Reads a file from `.bloodkeep/`, refusing if it isn't there or isn't text.
+priv fn read_required(dir: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, bloodkeep.Refused } {
+    std.sys.Fs.read_text(std.path.join(dir, name)) catch {
+        std.sys.IoError { kind, .. } if kind == .NotFound => fail bloodkeep.Refused {
+            reason: "can't find .bloodkeep/$name. `bloodkeep init` sets up a project that has no .bloodkeep folder.",
+        },
+        std.Malformed { .. } => fail bloodkeep.Refused { reason: ".bloodkeep/$name isn't UTF-8 text." },
+        _ => ?,
+    }
+}
+
+/// The time in UTC to the millisecond, in a form that sorts and suits a file name.
+priv fn timestamp() -> str needs { std.sys.Clock } {
+    let now = std.time.utc(std.time.Timestamp { ns: std.time.wall_ns() })
+    let digits = std.time.format_civil(now, "%Y%m%d-%H%M%S-%N")
+    digits[0..19].clone()
+}
+
+priv fn summary(outcome: bloodkeep.agent.Outcome, commits: Option<Vec<str>>, log: str) -> str {
+    let out = if outcome.error is .Some(error) { "\nFailed: $error\n" } else { "\nFinished\n" }
+    if outcome.message != "" { out.push("\n${outcome.message}\n") }
+    if commits is .Some(made) {
+        push_list(mut out, "Commits", made)
+    } else {
+        out.push("\nCommits: Git couldn't list them\n")
+    }
+    if outcome.blocked.len() > 0 { push_list(mut out, "Blocked by auto mode", outcome.blocked) }
+    out.push("\nLog: $log\n")
+    out
+}
+
+priv fn push_list(mut out: str, title: str, items: Vec<str>) {
+    if items.len() == 0 { out.push("\n$title: none\n"); return }
+    out.push("\n$title:\n")
+    for item in items { out.push("  ${bloodkeep.text.one_line(item, 120)}\n") }
+}

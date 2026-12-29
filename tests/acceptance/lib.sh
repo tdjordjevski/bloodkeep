@@ -23,6 +23,43 @@ new_repo() {
   git commit -q -m "First commit"
 }
 
+# Puts a fake `claude` first on PATH, which runs the Bash script given as input. Before that, it
+# saves its arguments in $test_dir/agent/args, a line each, and its folder in $test_dir/agent/cwd.
+# The script gets the prompt as its input. It's a Bash script itself, so this doesn't work on Windows yet.
+fake_agent() {
+  mkdir -p "$test_dir/agent" "$test_dir/bin"
+  {
+    echo '#!/usr/bin/env bash'
+    printf 'agent=%q\n' "$test_dir/agent"
+    echo 'printf "%s\n" "$@" >"$agent/args"'
+    echo 'pwd -P >"$agent/cwd"'
+    cat
+  } >"$test_dir/bin/claude"
+  chmod +x "$test_dir/bin/claude"
+  PATH="$test_dir/bin:$PATH"
+}
+
+# A repo that's ready for `bloodkeep run`, with "Do the work" as its prompt.
+new_project() {
+  new_repo "$1"
+  mkdir .bloodkeep
+  echo 'sandbox = "none"' >.bloodkeep/config.toml
+  echo "Do the work" >.bloodkeep/prompt.md
+  echo /logs/ >.bloodkeep/.gitignore
+  git add .bloodkeep
+  git commit -q -m "Set up Bloodkeep"
+}
+
+# Waits up to ten seconds for a command to succeed.
+wait_for() {
+  local tries=0
+  until "$@"; do
+    tries=$((tries + 1))
+    [ $tries -lt 100 ] || fail "gave up waiting for: $*"
+    sleep 0.1
+  done
+}
+
 # Runs bloodkeep, leaving its exit code in $code, its output in $out and its error output in $err.
 bloodkeep() {
   local dir
@@ -42,6 +79,11 @@ stderr: $err"
 
 expect_contains() {
   case $1 in *"$2"*) ;; *) fail "expected to find: $2
+in: $1" ;; esac
+}
+
+expect_lacks() {
+  case $1 in *"$2"*) fail "did not expect to find: $2
 in: $1" ;; esac
 }
 

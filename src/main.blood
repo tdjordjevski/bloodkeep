@@ -4,15 +4,37 @@ namespace bloodkeep
 /// The request can't go ahead as given: bad input, or unsafe to start. Exits with 2.
 pub struct Refused { pub reason: str }
 
-priv fn dispatch(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Refused } {
-    if args.len() == 1 && args[0] == "init" { return bloodkeep.init.create()? }
-    fail Refused { reason: "usage: bloodkeep init" }
+priv fn help() -> str {
+    """
+    Bloodkeep runs a coding agent unattended against a Git repo.
+
+    usage: bloodkeep COMMAND
+
+    Commands:
+      init        Set up .bloodkeep/ in this repo
+      run         Start the agent on .bloodkeep/prompt.md
+
+    Flags:
+      -h, --help  Show this help
+
+    """
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+/// Runs the command and returns the exit code.
+priv fn dispatch(args: Vec<str>) -> u8
+    needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, Refused } {
+    for arg in args {
+        if arg == "--help" || arg == "-h" { std.sys.Stdio.write_out(help())?; return 0 }
+    }
+    if args.len() == 1 && args[0] == "init" { bloodkeep.init.create()?; return 0 }
+    if args.len() == 1 && args[0] == "run" { return bloodkeep.run.start()? }
+    fail Refused { reason: "usage: bloodkeep init | run | --help" }
+}
+
+pub fn main() -> u8 needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     try {
         dispatch(std.os.args())?
-        0
     } catch {
         Refused { reason } => {
             std.sys.Stdio.eprintln("bloodkeep: $reason")

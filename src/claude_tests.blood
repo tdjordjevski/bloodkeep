@@ -1,0 +1,50 @@
+namespace bloodkeep.claude
+
+test "the agent's messages and tool calls become progress lines" {
+    let line = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Looking around\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"git status\",\"description\":\"Check\"}}]}}"
+    let .Progress(lines) = read_event(line) else { fail std.Malformed { at: 0 } }
+    assert lines == ["Looking around", "Bash: git status"]
+}
+
+test "a tool call without a known detail shows only the tool" {
+    let line = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"TodoWrite\",\"input\":{\"todos\":[]}}]}}"
+    let .Progress(lines) = read_event(line) else { fail std.Malformed { at: 0 } }
+    assert lines == ["TodoWrite"]
+}
+
+test "progress stays short, on one line and free of control characters" {
+    let long = std.text.repeat("x", 500)
+    let line = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"one\\ntwo \\u001b[31m $long\"}]}}"
+    let .Progress(lines) = read_event(line) else { fail std.Malformed { at: 0 } }
+    assert lines.len() == 1
+    assert lines[0].starts_with("one two [31m xxx")
+    assert std.text.char_count(lines[0]) == 120
+}
+
+test "tool results, unknown events and lines that aren't JSON are skipped" {
+    assert read_event("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"x\"}]}}") is .Other
+    assert read_event("{\"type\":\"system\",\"subtype\":\"init\"}") is .Other
+    assert read_event("not json") is .Other
+    assert read_event("[1]") is .Other
+}
+
+test "a successful result carries the final message" {
+    let .Finished(outcome) = read_event("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Fixed it.\\nAll done.\",\"permission_denials\":[]}") else { fail std.Malformed { at: 0 } }
+    assert outcome.error == .None
+    assert outcome.message == "Fixed it.\nAll done."
+    assert outcome.blocked.len() == 0
+}
+
+test "blocked actions are listed with what they tried" {
+    let .Finished(outcome) = read_event("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"permission_denials\":[{\"tool_name\":\"Bash\",\"tool_use_id\":\"t1\",\"tool_input\":{\"command\":\"git push --force\"}},{\"tool_name\":\"Write\",\"tool_use_id\":\"t2\",\"tool_input\":{\"file_path\":\"/etc/hosts\"}}]}") else { fail std.Malformed { at: 0 } }
+    assert outcome.blocked == ["Bash: git push --force", "Write: /etc/hosts"]
+}
+
+test "an error result says what went wrong" {
+    let .Finished(failed) = read_event("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"Not logged in\"}") else { fail std.Malformed { at: 0 } }
+    assert failed.error == .Some("Claude Code reported an error")
+    assert failed.message == "Not logged in"
+    let .Finished(stopped) = read_event("{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"errors\":[\"API down\",\"Gave up\"]}") else { fail std.Malformed { at: 0 } }
+    assert stopped.error == .Some("Claude Code reported an error (error_during_execution)")
+    assert stopped.message == "API down\nGave up"
+}
