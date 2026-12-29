@@ -478,6 +478,8 @@ func TestWorktreeThatCannotBeCreatedLeavesNothingBehind(t *testing.T) {
 			w.write(".gitattributes", "README.md filter=broken\n")
 			w.git("add", ".gitattributes")
 			w.git("commit", "-qm", "Use a filter")
+			// Git may need this to check for uncommitted changes, depending on when the file was written.
+			w.git("config", "filter.broken.clean", "cat")
 			w.git("config", "filter.broken.smudge", "false")
 			w.git("config", "filter.broken.required", "true")
 		},
