@@ -1,4 +1,4 @@
-/// Finds the processes an agent started, including those that have left its process group.
+/// Finds the processes that an agent or a command of the user's started, including those that have left its process group.
 ///
 /// Claude Code gives each command it runs a process group of its own, so stopping the agent's group
 /// misses them. This isn't needed on Windows, where a Job Object holds everything the agent starts.
@@ -14,8 +14,20 @@ pub struct Process {
     pub marked: bool,
 }
 
-/// The environment variable that marks everything an agent starts.
-pub const MARKER: str = "BLOODKEEP_RUN"
+/// The environment variable that marks everything that a run's agents and commands start.
+priv const MARKER: str = "BLOODKEEP_RUN"
+
+/// Gives `cmd` this program's environment plus the marker of `run_id`, which everything it starts will inherit.
+pub fn mark(mut cmd: std.sys.Command, run_id: str) needs { std.sys.Env } {
+    // Windows has a Job Object for this, and a few variables there that a copy would lose.
+    if std.os.target() is .Windows { return }
+    let out: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if name != MARKER { out.push("$name=$value") }
+    }
+    out.push("$MARKER=$run_id")
+    cmd.env = .Some(out)
+}
 
 /// How many times to try listing the processes. Pressing Ctrl-C again interrupts `ps` too.
 priv const LIST_ATTEMPTS: u64 = 5
@@ -42,7 +54,7 @@ pub fn kill_all(known: Vec<Process>, run_id: str) needs { std.sys.Clock, std.sys
     let left: Vec<u64> = []
     for _ in 0..KILL_ATTEMPTS {
         let .Some(all) = list(run_id) else {
-            std.sys.Stdio.eprintln("bloodkeep: warning: couldn't check for processes that the agent left running")
+            std.sys.Stdio.eprintln("bloodkeep: warning: couldn't check for processes that the run left running")
             return
         }
         left = []
@@ -51,7 +63,7 @@ pub fn kill_all(known: Vec<Process>, run_id: str) needs { std.sys.Clock, std.sys
         for pid in left { std.sys.Process.kill(pid, std.sys.SIGKILL) ?? () }
         std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
     }
-    for pid in left { std.sys.Stdio.eprintln("bloodkeep: warning: couldn't stop process $pid, which the agent started") }
+    for pid in left { std.sys.Stdio.eprintln("bloodkeep: warning: couldn't stop process $pid, which the run started") }
 }
 
 /// Every process, or `.None` if they can't be listed.

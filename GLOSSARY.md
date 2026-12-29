@@ -36,6 +36,10 @@ _Avoid_: Shell expression, shell block
 A way to run in which the agent works in a separate Git worktree, so the user's checkout stays free.
 _Avoid_: Isolation, sandbox
 
+**Setup command**:
+A command from the config that prepares the worktree once, before the first iteration.
+_Avoid_: Install step, hook, bootstrap
+
 **Temporary branch**:
 The branch that worktree mode creates for one run, to be merged into the branch the run started on.
 _Avoid_: Work branch, run branch

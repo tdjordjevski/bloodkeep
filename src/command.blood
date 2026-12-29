@@ -42,6 +42,28 @@ pub fn run(cmd: std.sys.Command, input: str, cancel: std.sys.SignalWatcher, on_c
     }
 }
 
+/// Like `run`, but for a command of the user's, which can start anything. On a signal from `cancel`, this
+/// also stops what has left the command's process group. `run_id` marks what it starts.
+pub fn run_marked(cmd: std.sys.Command, input: str, run_id: str, cancel: std.sys.SignalWatcher) -> Ending
+    needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let marked = cmd.clone()
+    bloodkeep.processes.mark(mut marked, run_id)
+    let child = std.sys.spawn_io(marked, std.sys.SpawnOptions.piped())?
+    let ended = try follow(mut child, input, cancel, .Stop)
+    if std.os.target() is .Windows || ended is .Ok(.Exited { .. }) {
+        child.abort()
+    } else {
+        // Before anything ends, because a process whose parent has ended can't be traced to the command.
+        let known = bloodkeep.processes.started_by(child.pid().to_u64(), run_id)
+        child.abort()
+        bloodkeep.processes.kill_all(known, run_id)
+    }
+    match ended {
+        .Ok(ending) => ending.clone(),
+        .Err(e) => fail e,
+    }
+}
+
 /// Feeds the command its input and collects its output until it exits or the user cancels. As with an
 /// agent, the output closing isn't the end.
 priv fn follow(mut child: std.sys.IoChild, input: str, cancel: std.sys.SignalWatcher, on_cancel: OnCancel) -> Ending

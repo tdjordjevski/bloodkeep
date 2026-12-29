@@ -25,6 +25,12 @@ pub fn config() -> str {
     # checkout. A successful run on a feature branch is merged back. `bloodkeep run --worktree` does it for one run.
     # worktree = false
 
+    # Files and folders to copy into that worktree, which otherwise has only the files that Git tracks.
+    # copy_to_worktree = [".env"]
+
+    # A Bash command that prepares the worktree, before the first iteration.
+    # setup_command = "npm ci"
+
     # How many seconds the agent may go without printing anything before it's stopped and the run fails.
     # idle_timeout_seconds = ${bloodkeep.config.DEFAULT_IDLE_TIMEOUT}
 

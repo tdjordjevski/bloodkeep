@@ -19,6 +19,10 @@ pub struct Config {
     pub allow_default_branch: bool,
     /// Whether a run works on a temporary branch in a worktree of its own.
     pub worktree: bool,
+    /// Files and folders to copy into the worktree, relative to the top of the repo.
+    pub copy_to_worktree: Vec<str>,
+    /// A command to run in the worktree before the first iteration.
+    pub setup_command: Option<str>,
 }
 
 /// Reads settings from TOML, refusing with every problem found.
@@ -32,6 +36,8 @@ pub fn parse(text: str) -> Config fails { bloodkeep.Refused } {
     let idle_timeout_seconds = DEFAULT_IDLE_TIMEOUT
     let allow_default_branch = false
     let worktree = false
+    let copy_to_worktree: Vec<str> = []
+    let setup_command: Option<str> = .None
     let has_sandbox = false
     let problems: Vec<str> = []
     if doc is .Table(entries) {
@@ -85,6 +91,25 @@ pub fn parse(text: str) -> Config fails { bloodkeep.Refused } {
                         problems.push("`worktree` must be true or false, without quotes")
                     }
                 },
+                "copy_to_worktree" => {
+                    if doc.get_array("copy_to_worktree") is .Some(items) {
+                        for item in items {
+                            // Anything but text counts as empty, which is refused below.
+                            copy_to_worktree.push(if item is .Str(path) { path.clone() } else { "" })
+                        }
+                    } else {
+                        copy_to_worktree.push("")
+                    }
+                    if copy_to_worktree.any({ path => path.trim() == "" }) {
+                        problems.push("`copy_to_worktree` must be a list of paths in quotes, such as [\".env\"]")
+                    }
+                },
+                "setup_command" => {
+                    setup_command = doc.get_str("setup_command")
+                    if (setup_command ?? "").trim() == "" {
+                        problems.push("`setup_command` must be a command in quotes. Leave it out if there's nothing to set up")
+                    }
+                },
                 other => problems.push("unknown setting `$other`"),
             }
         }
@@ -93,5 +118,5 @@ pub fn parse(text: str) -> Config fails { bloodkeep.Refused } {
     if problems.len() > 0 {
         fail bloodkeep.Refused { reason: "problems in .bloodkeep/config.toml:\n  ${std.text.join(problems, "\n  ")}" }
     }
-    Config { model, iteration_limit, completion_signal, idle_timeout_seconds, allow_default_branch, worktree }
+    Config { model, iteration_limit, completion_signal, idle_timeout_seconds, allow_default_branch, worktree, copy_to_worktree, setup_command }
 }

@@ -102,3 +102,27 @@ test "worktree mode is off unless the config turns it on" {
     assert parse("sandbox = \"none\"\nworktree = true")?.worktree
     assert refusal("sandbox = \"none\"\nworktree = \"yes\"").contains("`worktree` must be")
 }
+
+test "nothing is copied or set up unless the config says so" {
+    let config = parse("sandbox = \"none\"")?
+    assert config.copy_to_worktree.len() == 0
+    assert config.setup_command == .None
+}
+
+test "files to copy and a setup command can be set" {
+    let config = parse("sandbox = \"none\"\ncopy_to_worktree = [\".env\", \"data/local\"]\nsetup_command = \"npm ci\"")?
+    assert config.copy_to_worktree == [".env", "data/local"]
+    assert config.setup_command == .Some("npm ci")
+}
+
+test "files to copy must be a list of paths" {
+    for value in ["\".env\"", "[5]", "[\".env\", \"\"]", "[\" \"]", "true"] {
+        assert refusal("sandbox = \"none\"\ncopy_to_worktree = $value").contains("`copy_to_worktree` must be")
+    }
+}
+
+test "a setup command can't be empty or anything but text" {
+    for value in ["\"\"", "\" \"", "5", "[\"npm\", \"ci\"]"] {
+        assert refusal("sandbox = \"none\"\nsetup_command = $value").contains("`setup_command` must be")
+    }
+}

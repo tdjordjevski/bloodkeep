@@ -146,17 +146,17 @@ priv fn missing_reason(missing: Vec<str>) -> str {
 }
 
 /// Runs the commands in `parts` one after another, in `dir`, and puts the prompt together. Stops at
-/// the first that fails. `bash` is what `bloodkeep.bash.find` returned.
-pub fn expand(parts: Vec<Part>, bash: str, dir: str, cancel: std.sys.SignalWatcher) -> Expansion
-    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { std.sys.IoError, bloodkeep.Refused } {
+/// the first that fails.
+pub fn expand(parts: Vec<Part>, shell: bloodkeep.bash.Shell, dir: str, cancel: std.sys.SignalWatcher) -> Expansion
+    needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, bloodkeep.Refused } {
     let prompt: str = ""
     for part in parts {
         match part {
             .Text(text) => prompt.push(text),
-            .Command(command) => match bloodkeep.bash.run(bash, command, dir, cancel)? {
+            .Command(command) => match bloodkeep.bash.run(shell, command, dir, cancel)? {
                 .Cancelled => return .Cancelled,
                 .Exited { exit, output, errors } => {
-                    if !(exit is .Code(0)) { return .Failed(failure(command, exit, errors)) }
+                    if !(exit is .Code(0)) { return .Failed(bloodkeep.bash.failure("a command in the prompt", command, exit, [errors.clone()])) }
                     prompt.push(output.trim_end_view())
                 },
             },
@@ -166,22 +166,6 @@ pub fn expand(parts: Vec<Part>, bash: str, dir: str, cancel: std.sys.SignalWatch
 }
 
 pub fn has_commands(parts: Vec<Part>) -> bool { parts.any({ part => part is .Command(_) }) }
-
-/// How much of a failed command's error output to show, in bytes.
-priv const ERROR_TAIL: u64 = 2000
-
-priv fn failure(command: str, exit: std.sys.Exit, errors: str) -> str {
-    let how = match exit {
-        .Code { code } => "exited with code $code",
-        .Signal { number } => "was stopped by signal $number",
-        .Unknown => "ended in an unknown way",
-    }
-    let from = if errors.len() > ERROR_TAIL { errors.floor_char_boundary(errors.len() - ERROR_TAIL) } else { 0 }
-    let shown = bloodkeep.text.printable(errors[from..]).trim()
-    let out = "a command in the prompt $how:\n  ${bloodkeep.text.printable(command)}"
-    if shown != "" { out.push("\n\n$shown") }
-    out
-}
 
 /// Tells the commands in `template` from the text around them. As in HTML, a comment that's never
 /// closed goes on to the end.

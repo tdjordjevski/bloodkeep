@@ -76,6 +76,17 @@ priv fn delete_folder(dir: str) -> bool needs { std.sys.Clock, std.sys.Fs } {
     false
 }
 
+/// Makes the folders in `dir` writable, because nothing can be deleted from a read-only one. Git would give up
+/// halfway. Windows has no such folders. If this fails, so does deleting them, which is reported.
+priv fn make_deletable(dir: str, cancel: std.sys.SignalWatcher) needs { std.sys.Clock, std.sys.Process, std.sys.Signals } {
+    if std.os.target() is .Windows { return }
+    let cmd = std.sys.command("find")
+    cmd.args = [dir.clone(), "-type", "d", "!", "-perm", "-u+w", "-exec", "chmod", "u+w", "{}", "+"]
+    let _ = bloodkeep.command.run(cmd, "", cancel, .Finish) catch {
+        std.sys.IoError { .. } => bloodkeep.command.Ending.Cancelled,
+    }
+}
+
 /// Merges the temporary branch back if the run `succeeded` and that's safe, then removes the worktree
 /// and the branch unless that would lose something.
 pub fn finish(root: str, tree: Worktree, succeeded: bool, cancel: std.sys.SignalWatcher) -> Finish
@@ -203,6 +214,7 @@ priv fn remove(root: str, tree: Worktree, cancel: std.sys.SignalWatcher) -> Opti
             }
         }
     }
+    make_deletable(tree.dir, cancel)
     let .Failed(problem) = bloodkeep.git.remove_worktree(root, tree.dir, false, cancel)? else { return .None }
     if !std.sys.Fs.exists(tree.dir)? { return .None }
     // Once Git has begun to delete the folder, it also forgets about it. What's left has been checked above.
