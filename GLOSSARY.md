@@ -23,3 +23,11 @@ _Avoid_: Job, ticket
 **Completion signal**:
 The marker an agent outputs to say no tasks are left, which ends the run.
 _Avoid_: Stop token, promise tag
+
+**Placeholder**:
+A named gap in the prompt, written `{{KEY}}`, that is filled with a value once, at the start of a run.
+_Avoid_: Prompt argument, variable, template argument
+
+**Command expression**:
+A command written in the prompt as `` !`command` ``, whose output takes its place at the start of every iteration.
+_Avoid_: Shell expression, shell block

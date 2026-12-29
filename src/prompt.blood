@@ -1,0 +1,258 @@
+/// Fills in the prompt's `{{KEY}}` placeholders and its `` !`command` `` expressions.
+namespace bloodkeep.prompt
+
+/// The placeholders that Bloodkeep fills in itself.
+pub const SOURCE_BRANCH: str = "SOURCE_BRANCH"
+pub const TARGET_BRANCH: str = "TARGET_BRANCH"
+
+/// A piece of a prompt whose placeholders have been filled in.
+pub enum Part {
+    Text { text: str },
+    /// A command whose output goes here.
+    Command { command: str },
+}
+
+pub struct Filled {
+    pub parts: Vec<Part>,
+    /// The values that no placeholder used.
+    pub unused: Vec<str>,
+}
+
+/// What came of running a prompt's commands.
+pub enum Expansion {
+    Ready { prompt: str },
+    /// A command failed.
+    Failed { error: str },
+    /// The user cancelled the run.
+    Cancelled,
+}
+
+/// A piece of a prompt as it was written.
+priv enum Piece {
+    Text { text: str },
+    Command { command: str },
+    /// A command in an HTML comment, which isn't one.
+    Comment { text: str },
+}
+
+/// A `{{KEY}}` in some text.
+priv struct Placeholder {
+    key: str,
+    /// Where it starts, and where the text goes on after it.
+    start: u64,
+    end: u64,
+}
+
+/// Reads the `KEY=value` arguments from the command line, refusing any that aren't valid.
+pub fn read_args(args: Vec<str>) -> Map<str, str> fails { bloodkeep.Refused } {
+    let values: Map<str, str> = Map.new()
+    for arg in args {
+        let equals = arg.find("=") ?? 0
+        let key = arg[0..equals].clone()
+        if !is_key(key) {
+            fail bloodkeep.Refused {
+                reason: "--arg needs KEY=value, where KEY is made of letters, digits and underscores and doesn't start with a digit. Got: $arg",
+            }
+        }
+        if key == SOURCE_BRANCH || key == TARGET_BRANCH {
+            fail bloodkeep.Refused { reason: "--arg can't set $key, because Bloodkeep fills it in itself." }
+        }
+        if values.contains(key) { fail bloodkeep.Refused { reason: "--arg sets $key more than once." } }
+        values.insert(key, arg[equals + 1..].clone())
+    }
+    values
+}
+
+/// Fills in the placeholders of `template`, refusing if any has no value or can't be quoted safely.
+/// Commands are recognized first, so a value can't add one.
+pub fn fill(template: str, values: Map<str, str>) -> Filled fails { bloodkeep.Refused } {
+    let parts: Vec<Part> = []
+    let used: Set<str> = Set.new()
+    let missing: Vec<str> = []
+    let unquotable: Vec<str> = []
+    for piece in split(template) {
+        match piece {
+            .Comment(text) => parts.push(.Text(text.clone())),
+            .Text(text) => {
+                let filled: str = ""
+                let at: u64 = 0
+                while next_placeholder(text, at) is .Some(found) {
+                    filled.push(text[at..found.start])
+                    filled.push(value_of(found.key, values, mut used, mut missing))
+                    at = found.end
+                }
+                filled.push(text[at..])
+                parts.push(.Text(filled))
+            },
+            .Command(command) => {
+                let filled: str = ""
+                let quoting = bloodkeep.quoting.start()
+                let at: u64 = 0
+                while next_placeholder(command, at) is .Some(found) {
+                    filled.push(command[at..found.start])
+                    bloodkeep.quoting.read(mut quoting, command[at..found.start])
+                    let value = value_of(found.key, values, mut used, mut missing)
+                    if bloodkeep.quoting.quote(mut quoting, value) is .Some(quoted) {
+                        filled.push(quoted)
+                    } else {
+                        add_new(mut unquotable, found.key)
+                    }
+                    at = found.end
+                }
+                filled.push(command[at..])
+                parts.push(.Command(filled))
+            },
+        }
+    }
+    if missing.len() > 0 { fail bloodkeep.Refused { reason: missing_reason(missing) } }
+    if unquotable.len() > 0 {
+        fail bloodkeep.Refused {
+            reason: "a command in the prompt has placeholders where a value can't be quoted safely: ${in_braces(unquotable)}\nPut each one in a variable first, such as key={{KEY}}, or use it as a word of its own or inside plain quotes.",
+        }
+    }
+    let unused: Vec<str> = []
+    for key in values.keys_view() {
+        if !used.contains(key) { unused.push(key.clone()) }
+    }
+    Filled { parts, unused }
+}
+
+/// The value for `key`, or "" after adding it to `missing`.
+priv fn value_of(key: str, values: Map<str, str>, mut used: Set<str>, mut missing: Vec<str>) -> str {
+    if values.get_view(key) is .Some(value) {
+        let _ = used.insert(key.clone())
+        return value.to_owned()
+    }
+    add_new(mut missing, key)
+    ""
+}
+
+priv fn add_new(mut keys: Vec<str>, key: str) {
+    if !keys.contains(key) { keys.push(key.clone()) }
+}
+
+/// The `keys` as they look in a prompt.
+priv fn in_braces(keys: Vec<str>) -> str { std.text.join([ "{{$key}}" for key in keys ], ", ") }
+
+priv fn missing_reason(missing: Vec<str>) -> str {
+    let reason = "the prompt has placeholders without a value: ${in_braces(missing)}"
+    let branches: u64 = 0
+    for key in missing {
+        if key == SOURCE_BRANCH || key == TARGET_BRANCH { branches += 1 }
+    }
+    if branches > 0 { reason.push("\nHEAD is detached, so there's no branch to fill in. Switch to a branch first.") }
+    if missing.len() > branches { reason.push("\nGive each one a value with --arg KEY=value.") }
+    reason
+}
+
+/// Runs the commands in `parts` one after another, in `dir`, and puts the prompt together. Stops at
+/// the first that fails. `bash` is what `bloodkeep.bash.find` returned.
+pub fn expand(parts: Vec<Part>, bash: str, dir: str, cancel: std.sys.SignalWatcher) -> Expansion
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { std.sys.IoError, bloodkeep.Refused } {
+    let prompt: str = ""
+    for part in parts {
+        match part {
+            .Text(text) => prompt.push(text),
+            .Command(command) => match bloodkeep.bash.run(bash, command, dir, cancel)? {
+                .Cancelled => return .Cancelled,
+                .Exited { exit, output, errors } => {
+                    if !(exit is .Code(0)) { return .Failed(failure(command, exit, errors)) }
+                    prompt.push(output.trim_end_view())
+                },
+            },
+        }
+    }
+    .Ready(prompt)
+}
+
+pub fn has_commands(parts: Vec<Part>) -> bool { parts.any({ part => part is .Command(_) }) }
+
+/// How much of a failed command's error output to show, in bytes.
+priv const ERROR_TAIL: u64 = 2000
+
+priv fn failure(command: str, exit: std.sys.Exit, errors: str) -> str {
+    let how = match exit {
+        .Code { code } => "exited with code $code",
+        .Signal { number } => "was stopped by signal $number",
+        .Unknown => "ended in an unknown way",
+    }
+    let from = if errors.len() > ERROR_TAIL { errors.floor_char_boundary(errors.len() - ERROR_TAIL) } else { 0 }
+    let shown = bloodkeep.text.printable(errors[from..]).trim()
+    let out = "a command in the prompt $how:\n  ${bloodkeep.text.printable(command)}"
+    if shown != "" { out.push("\n\n$shown") }
+    out
+}
+
+/// Tells the commands in `template` from the text around them. As in HTML, a comment that's never
+/// closed goes on to the end.
+priv fn split(template: str) -> Vec<Piece> {
+    let pieces: Vec<Piece> = []
+    let text_start: u64 = 0
+    let comment_end: u64 = 0
+    let at: u64 = 0
+    while at < template.len() {
+        let c = template.byte(at)
+        if c == '<' && at >= comment_end && template[at..].starts_with("<!--") {
+            comment_end = if (try template.find_from("-->", at + 4)).ok() is .Some(close) { close + 3 } else { template.len() }
+            at += 4
+        } else if c == '!' && template[at..].starts_with("!`") {
+            let commented = at < comment_end
+            let close = template.find_from("`", at + 2) ?? 0
+            if close <= at + 2 || (commented && close >= comment_end) {
+                at += 2
+                continue
+            }
+            pieces.push(.Text(template[text_start..at].clone()))
+            if commented {
+                pieces.push(.Comment(template[at..close + 1].clone()))
+            } else {
+                // Bash would take the `\r` of a Windows line break for part of a word.
+                let command = template[at + 2..close].clone()
+                pieces.push(.Command(command.replace("\r\n", "\n")))
+            }
+            at = close + 1
+            text_start = at
+        } else {
+            at += 1
+        }
+    }
+    pieces.push(.Text(template[text_start..].clone()))
+    pieces
+}
+
+/// The first placeholder in `text` that starts at `from` or later. Other uses of `{{` aren't placeholders.
+priv fn next_placeholder(text: str, from: u64) -> Option<Placeholder> {
+    let at = from
+    while (try text.find_from("{{", at)).ok() is .Some(start) {
+        let key_start = skip_spaces(text, start + 2)
+        let key_end = key_start
+        while key_end < text.len() && is_key_byte(text.byte(key_end)) { key_end += 1 }
+        let close = skip_spaces(text, key_end)
+        if close + 1 < text.len() && text.byte(close) == '}' && text.byte(close + 1) == '}' {
+            let key = text[key_start..key_end].clone()
+            if is_key(key) { return .Some(Placeholder { key, start, end: close + 2 }) }
+        }
+        at = start + 1
+    }
+    .None
+}
+
+priv fn skip_spaces(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && is_space(text.byte(at)) { at += 1 }
+    at
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_key_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || is_digit(c) || c == '_' }
+
+priv fn is_key(text: str) -> bool {
+    if text.is_empty() || is_digit(text.byte(0)) { return false }
+    for i in 0..text.len() {
+        if !is_key_byte(text.byte(i)) { return false }
+    }
+    true
+}

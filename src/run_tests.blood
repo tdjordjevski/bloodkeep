@@ -23,7 +23,7 @@ priv fn write_project() needs { std.sys.Fs } fails { std.sys.IoError } {
 test "a successful agent gives exit code 0 and its message and blocked actions" {
     provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Signals.Test, std.sys.Stdio.Capture, Succeeds } {
         write_project()?
-        assert start(Flags { iteration_limit: .None, allow_default_branch: true, allow_dirty: false })? == 0
+        assert start(Flags { iteration_limit: .None, args: Map.new(), allow_default_branch: true, allow_dirty: false })? == 0
         let shown = std.sys.Stdio.Capture.stdout_text()?
         assert shown.contains("All done.")
         assert shown.contains("Blocked by auto mode:\n  Bash: git push")
@@ -40,7 +40,7 @@ priv layer IsCancelled: bloodkeep.agent.Agent {
 test "a cancelled run gives exit code 130, whatever else the agent did" {
     provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Signals.Test, std.sys.Stdio.Capture, IsCancelled } {
         write_project()?
-        assert start(Flags { iteration_limit: .Some(3), allow_default_branch: true, allow_dirty: false })? == 130
+        assert start(Flags { iteration_limit: .Some(3), args: Map.new(), allow_default_branch: true, allow_dirty: false })? == 130
         let shown = std.sys.Stdio.Capture.stdout_text()?
         assert shown.contains("Cancelled: ")
         assert shown.contains("Iterations: 1 of 3")
@@ -50,7 +50,7 @@ test "a cancelled run gives exit code 130, whatever else the agent did" {
 test "a failed agent gives exit code 1 and the reason" {
     provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Signals.Test, std.sys.Stdio.Capture, Fails } {
         write_project()?
-        assert start(Flags { iteration_limit: .None, allow_default_branch: true, allow_dirty: false })? == 1
+        assert start(Flags { iteration_limit: .None, args: Map.new(), allow_default_branch: true, allow_dirty: false })? == 1
         assert std.sys.Stdio.Capture.stdout_text()?.contains("Failed: it broke")
     }
 }

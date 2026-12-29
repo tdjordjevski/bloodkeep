@@ -26,6 +26,14 @@ pub fn own_dir(root: str) -> str needs { std.sys.Process } fails { std.sys.IoErr
     dir.trim()
 }
 
+/// The folder of Git's own programs, inside its installation.
+pub fn exec_path() -> str needs { std.sys.Process } fails { std.sys.IoError, bloodkeep.Refused } {
+    let .Some(dir) = output("", ["--exec-path"])? else {
+        fail bloodkeep.Refused { reason: "Git couldn't say where it's installed." }
+    }
+    dir.trim()
+}
+
 /// The current commit, or `.None` if there are no commits yet.
 pub fn head(root: str) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
     let found = output(root, ["rev-parse", "--verify", "--quiet", "HEAD"])?

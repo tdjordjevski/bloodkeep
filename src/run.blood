@@ -2,10 +2,11 @@
 namespace bloodkeep.run
 
 /// What the command line asked for.
-@derive(Copy)
 pub struct Flags {
     /// Overrides the config's limit.
     pub iteration_limit: Option<u64>,
+    /// Values for the prompt's placeholders.
+    pub args: Map<str, str>,
     /// Allows the default branch and a detached HEAD, whatever the config says.
     pub allow_default_branch: bool,
     /// Allows uncommitted changes.
@@ -44,8 +45,10 @@ pub fn start(flags: Flags) -> u8
     let root = bloodkeep.git.root()?
     let dir = std.path.join(root, ".bloodkeep")
     let config = bloodkeep.config.parse(read_required(dir, "config.toml")?)?
-    let prompt = read_required(dir, "prompt.md")?
-    if prompt.trim() == "" { fail bloodkeep.Refused { reason: ".bloodkeep/prompt.md is empty. Tell the agent what to do there." } }
+    let template = read_required(dir, "prompt.md")?
+    if template.trim() == "" { fail bloodkeep.Refused { reason: ".bloodkeep/prompt.md is empty. Tell the agent what to do there." } }
+    let prompt = fill_prompt(root, template, flags.args)?
+    let bash = if bloodkeep.prompt.has_commands(prompt) { bloodkeep.bash.find()? } else { "" }
     let limit = flags.iteration_limit ?? config.iteration_limit
     // Before the other checks, because another run's agent may be the one changing this checkout.
     let lock = bloodkeep.lock.take(root)?
@@ -67,7 +70,7 @@ pub fn start(flags: Flags) -> u8
             break
         }
         // Once an agent may have done some work, anything that goes wrong still leads to the summary.
-        let ended = iterate(root, prompt, config, limit, run_id, cancel, mut tally) catch {
+        let ended = iterate(root, prompt, bash, config, limit, run_id, cancel, mut tally) catch {
             bloodkeep.Refused { reason } if tally.iterations > 0 => .Some(Ending.Failed { error: reason }),
             std.sys.IoError { kind, path } => .Some(Ending.Failed { error: "$path: $kind" }),
             _ => ?,
@@ -93,10 +96,31 @@ pub fn start(flags: Flags) -> u8
     }
 }
 
-/// Runs the next iteration and adds it to `tally`. Returns why the run has to end, or `.None` if it can go on.
-priv fn iterate(root: str, prompt: str, config: bloodkeep.config.Config, limit: u64, run_id: str, cancel: std.sys.SignalWatcher, mut tally: Tally) -> Option<Ending>
-    needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Process, std.sys.Stdio }
+/// Fills in the prompt's placeholders, from `args` and the branch that's checked out.
+priv fn fill_prompt(root: str, template: str, args: Map<str, str>) -> Vec<bloodkeep.prompt.Part>
+    needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, bloodkeep.Refused } {
+    let values = args.clone()
+    // The agent works on the branch that the user started from, so they're the same.
+    if bloodkeep.git.current_branch(root)? is .Some(branch) {
+        values.insert(bloodkeep.prompt.SOURCE_BRANCH.clone(), branch.clone())
+        values.insert(bloodkeep.prompt.TARGET_BRANCH.clone(), branch.clone())
+    }
+    let filled = bloodkeep.prompt.fill(template, values)?
+    for key in filled.unused {
+        if args.contains(key) { std.sys.Stdio.eprintln("bloodkeep: warning: the prompt has no {{$key}}, so --arg $key does nothing") }
+    }
+    filled.parts.clone()
+}
+
+/// Runs the prompt's commands, then the next iteration, and adds that to `tally`. Returns why the run has to end, or `.None` if it can go on.
+priv fn iterate(root: str, parts: Vec<bloodkeep.prompt.Part>, bash: str, config: bloodkeep.config.Config, limit: u64, run_id: str, cancel: std.sys.SignalWatcher, mut tally: Tally) -> Option<Ending>
+    needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, bloodkeep.Refused } {
+    let prompt = match bloodkeep.prompt.expand(parts, bash, root, cancel)? {
+        .Ready(text) => text.clone(),
+        .Failed(error) => return .Some(.Failed { error: error.clone() }),
+        .Cancelled => return .Some(.Cancelled),
+    }
     let log = ".bloodkeep/logs/${timestamp()}.log"
     let current = tally.iterations + 1
     std.sys.Stdio.write_out("Iteration $current of $limit: starting Claude Code. Its full output goes to $log\n")?

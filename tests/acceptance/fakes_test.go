@@ -3,6 +3,7 @@ package acceptance
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -98,6 +99,11 @@ func actAsFake() {
 		os.Exit(1)
 	case "ps":
 		os.Exit(1)
+	case "lingers":
+		exitIf(record(dir, os.Getpid()))
+		exitIf(os.WriteFile(filepath.Join(dir, "lingering"), nil, 0o644))
+		time.Sleep(5 * time.Minute)
+		os.Exit(0)
 	default:
 		// Never the tests, which would start themselves again and again.
 		exitIf(fmt.Errorf("no fake is called %s", name))
@@ -194,6 +200,13 @@ func (a *agent) waitFor(name string) {
 	for deadline := time.Now().Add(30 * time.Second); !exists(a.file(name)) && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// savePrompt saves what the agent got as `prompt1`, `prompt2` and so on, after its iteration.
+func (a *agent) savePrompt() {
+	prompt, err := io.ReadAll(os.Stdin)
+	a.check(err)
+	a.save(fmt.Sprintf("prompt%d", a.iteration), string(prompt))
 }
 
 func (a *agent) print(line string) { fmt.Println(line) }

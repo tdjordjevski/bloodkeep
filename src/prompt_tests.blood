@@ -1,0 +1,109 @@
+namespace bloodkeep.prompt
+
+/// The parts of `template` with `{{K}}` set to `value`: text as it is, and commands in `<` and `>`.
+priv fn filled(template: str, value: str) -> str fails { bloodkeep.Refused } {
+    let values: Map<str, str> = Map.new()
+    values.insert("K", value.clone())
+    let out: str = ""
+    for part in fill(template, values)?.parts {
+        match part {
+            .Text(text) => out.push(text),
+            .Command(command) => out.push("<$command>"),
+        }
+    }
+    out
+}
+
+/// Why `template` is refused, or "" if it's accepted.
+priv fn refusal(template: str) -> str {
+    try {
+        let _ = filled(template, "v")?
+        ""
+    } catch {
+        bloodkeep.Refused { reason } => reason,
+    }
+}
+
+test "text and commands are told apart" {
+    assert filled("a !`b c` d!`e`", "")? == "a <b c> d<e>"
+    assert filled("!`one\ntwo`", "")? == "<one\ntwo>"
+    assert filled("`b` ! `c` !`` !`open", "")? == "`b` ! `c` !`` !`open"
+}
+
+test "a value in text is inserted as written, and never becomes a command" {
+    assert filled("a {{K}} b", "!`x` 'y' {{K}}")? == "a !`x` 'y' {{K}} b"
+    assert filled("!{{K}}", "`x`")? == "!`x`"
+    assert filled("{{K}}!`b` -->", "<!--")? == "<!--<b> -->"
+}
+
+test "commands in HTML comments stay as they were written" {
+    assert filled("<!-- !`a {{K}} {{OTHER}}` {{K}} -->!`b`", "v")? == "<!-- !`a {{K}} {{OTHER}}` v --><b>"
+    assert filled("<!-- !`a`\n!`b`", "v")? == "<!-- !`a`\n!`b`"
+    assert filled("!`echo '<!--'` !`b`", "v")? == "<echo '<!--'> <b>"
+    assert filled("<!-- !` -->!`b`", "v")? == "<!-- !` --><b>"
+}
+
+test "outside quotes, a value becomes one quoted word" {
+    assert filled("!`echo {{K}}`", "a b")? == "<echo 'a b'>"
+    assert filled("!`echo {{ K }}{{K}}`", "it's")? == "<echo 'it'\\''s''it'\\''s'>"
+    assert filled("!`echo {{K}}`", "")? == "<echo ''>"
+}
+
+test "inside quotes, a value is escaped to fit them" {
+    assert filled("!`echo \"{{K}}\"`", "a \"b\" $$c `d` \\ 'e'")? == "<echo \"a \\\"b\\\" \\$$c \\`d\\` \\\\ 'e'\">"
+    assert filled("!`echo '{{K}}'`", "it's \"$$c\"")? == "<echo 'it'\\''s \"$$c\"'>"
+}
+
+test "quotes are followed the way Bash reads them" {
+    let bare = "'v'"
+    assert filled("!`echo \\\" {{K}}`", "v")? == "<echo \\\" $bare>"
+    assert filled("!`echo \"it's\" {{K}}`", "v")? == "<echo \"it's\" $bare>"
+    assert filled("!`echo '\\' {{K}}`", "v")? == "<echo '\\' $bare>"
+    assert filled("!`echo \"\\\"{{K}}\"`", "v")? == "<echo \"\\\"v\">"
+    assert filled("!`echo \"$$(echo {{K}}) {{K}}\"`", "v")? == "<echo \"$$(echo $bare) v\">"
+    assert filled("!`echo $$'it\\'s' {{K}}`", "v")? == "<echo $$'it\\'s' $bare>"
+    assert filled("!`echo a # don't\necho {{K}}`", "v")? == "<echo a # don't\necho $bare>"
+    assert filled("!`echo a#'{{K}}'`", "v")? == "<echo a#'v'>"
+    assert filled("!`echo $${HOME} {{K}}`", "v")? == "<echo $${HOME} $bare>"
+    assert filled("!`cat <<<{{K}}`", "v")? == "<cat <<<$bare>"
+    assert filled("!`[ {{K}} = a ] && [[ {{K}} = [a-z] ]] && ls b[0-9] {{K}}`", "v")? == "<[ $bare = a ] && [[ $bare = [a-z] ]] && ls b[0-9] $bare>"
+}
+
+test "in quotes inside of quotes, what Bash 3.2 would expand is escaped too" {
+    assert filled("!`echo \"$$(echo {{K}})\"`", "{a,b}")? == "<echo \"$$(echo ''\\{'a'\\,'b'\\}'')\">"
+    assert filled("!`echo \"$$(echo '{{K}}')\"`", "1..2.")? == "<echo \"$$(echo '1.'\\.'2.')\">"
+    assert filled("!`echo \"$$(echo \"{{K}}\")\"`", "a,b")? == "<echo \"$$(echo \"a\"\\,\"b\")\">"
+    assert filled("!`echo \"{{K}}\" $$(echo '{{K}}')`", "{a,b}")? == "<echo \"{a,b}\" $$(echo '{a,b}')>"
+}
+
+test "a placeholder that can't be quoted safely is refused" {
+    for command in [
+        "echo $${{K}}", "echo \"$${{K}}\"", "echo \\{{K}}", "echo \"\\{{K}}\"", "echo $$'{{K}}'",
+        "echo $${x:-{{K}}}", "echo \"$${x:-{{K}}}\"", "echo $${x:-\"y\"} {{K}}", "echo $$(( {{K}} + 1 ))", "echo $$(( (1 + {{K}}) ))",
+        "(( {{K}} ))", "cat <<END\n{{K}}\nEND", "echo a # {{K}}", "echo $$[{{K}}]", "echo \"$$[{{K}}]\"", "echo $$(( \"{{K}}\" ))", "x[{{K}}]=1", "x[\"{{K}}\"]=1", "x=([{{K}}]=1)",
+        "echo \"$$(echo a # don't\necho {{K}})\"", "echo $$(echo $$'it\\'s' {{K}})", "echo \"$$((case x in x) echo 1;; esac); echo {{K}})\"", "echo \"$${ f() { :; }; echo {{K}}; }\"",
+        "echo \"$$(case a in a) echo {{K}};; esac)\"",
+    ] {
+        assert refusal("!`$command`").contains("{{K}}")
+    }
+}
+
+test "a missing value is refused by name" {
+    let reason = refusal("{{ONE}} !`echo {{ TWO }}` {{ONE}} {{K}}")
+    assert reason.contains("{{ONE}}, {{TWO}}")
+    assert !reason.contains("{{K}}")
+}
+
+test "only names in double braces are placeholders" {
+    let text = "{K} {{K-1}} {{.K}} {{1K}} {{}} {{ K } } {{é}}"
+    assert filled(text, "v")? == text
+    assert filled("{{{K}}}", "v")? == "{v}"
+    assert filled("{{\tK\n}}", "v")? == "v"
+}
+
+test "arguments are split at the first equals sign" {
+    let values = read_args(["A=1", "b_2=x=y", "C="])?
+    assert values.get_cloned("A") == .Some("1")
+    assert values.get_cloned("b_2") == .Some("x=y")
+    assert values.get_cloned("C") == .Some("")
+}

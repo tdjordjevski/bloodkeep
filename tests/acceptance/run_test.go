@@ -3,7 +3,6 @@ package acceptance
 import (
 	"bufio"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -17,9 +16,7 @@ import (
 // `bloodkeep run`
 
 var savesThePrompt = newAgent(func(a *agent) {
-	prompt, err := io.ReadAll(os.Stdin)
-	a.check(err)
-	a.save(fmt.Sprintf("prompt%d", a.iteration), string(prompt))
+	a.savePrompt()
 	a.succeed()
 })
 

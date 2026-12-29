@@ -1,0 +1,105 @@
+/// Runs commands in Bash, on every system.
+namespace bloodkeep.bash
+
+/// How long one wait for output lasts, which is also how soon an exit is noticed.
+priv const WAIT_NS: u64 = 50_000_000
+
+/// How long to keep reading after Bash has exited, in case what it left behind keeps printing.
+priv const DRAIN_NS: u64 = 1_000_000_000
+
+/// Runs the script that Bash gets as its input. Passing that as an argument instead would leave it to
+/// Windows and Git Bash to agree on how quotes work. The script's own commands get no input.
+priv const RUN_INPUT: str = "IFS= read -r -d '' script; eval \"$$script\""
+
+/// How a command ended.
+pub enum Ending {
+    Exited { exit: std.sys.Exit, output: str, errors: str },
+    /// The user cancelled the run, and the command was stopped.
+    Cancelled,
+}
+
+/// What a command has printed.
+priv struct Printed {
+    output: std.bytes.Bytes,
+    errors: std.bytes.Bytes,
+    output_open: bool,
+}
+
+/// The Bash to use. On Windows, that's the one that comes with Git, because plain `bash` can start WSL.
+pub fn find() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, bloodkeep.Refused } {
+    if !(std.os.target() is .Windows) { return "bash" }
+    let dir = bloodkeep.git.exec_path()?
+    loop {
+        let candidate = std.path.join(dir, "bin/bash.exe")
+        if std.sys.Fs.exists(candidate)? { return candidate }
+        let parent = std.path.parent(dir) ?? ""
+        if parent == "" || parent == dir {
+            fail bloodkeep.Refused { reason: "can't find the Bash that comes with Git for Windows, which runs the prompt's commands." }
+        }
+        dir = parent
+    }
+}
+
+/// Runs `script` in `dir` with `bash`, which `find` returned, and waits for it. Whatever it leaves
+/// running is stopped, and so is all of it on a signal from `cancel`.
+pub fn run(bash: str, script: str, dir: str, cancel: std.sys.SignalWatcher) -> Ending
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { std.sys.IoError, bloodkeep.Refused } {
+    let cmd = std.sys.command(bash)
+    cmd.args = ["-c", RUN_INPUT.clone()]
+    cmd.cwd = dir.clone()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        std.sys.IoError { kind, .. } if kind == .NotFound => fail bloodkeep.Refused {
+            reason: "can't find `bash`, which runs the prompt's commands. Check that it's on your PATH.",
+        },
+        _ => ?,
+    }
+    let ended = try follow(mut child, script, cancel)
+    child.abort()
+    match ended {
+        .Ok(ending) => ending.clone(),
+        .Err(e) => fail e,
+    }
+}
+
+/// Feeds Bash the script and collects its output until it exits or the user cancels. As with an agent,
+/// the output closing isn't the end.
+priv fn follow(mut child: std.sys.IoChild, script: str, cancel: std.sys.SignalWatcher) -> Ending
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    let unsent = std.bytes.Bytes.new()
+    unsent.push_str(script)
+    let sending = true
+    let printed = Printed { output: std.bytes.Bytes.new(), errors: std.bytes.Bytes.new(), output_open: true }
+    let exited_at: Option<u64> = .None
+    loop {
+        if sending { sending = bloodkeep.pipes.send_some(mut child, mut unsent)? }
+        // Checked before reading, so what was printed just before exiting is still read.
+        let exit = child.try_wait()?
+        let quiet = read_some(mut child, mut printed)?
+        if exit is .Some(status) {
+            let now = std.sys.Clock.now()
+            let since = exited_at ?? now
+            exited_at = .Some(since)
+            if quiet || now - since > DRAIN_NS {
+                return .Exited {
+                    exit: status,
+                    output: std.sys.decode_utf8_lossy(printed.output.view_of().to_vec()),
+                    errors: std.sys.decode_utf8_lossy(printed.errors.view_of().to_vec()),
+                }
+            }
+        } else if std.sys.Signals.try_recv(cancel)? is .Some(_) {
+            return .Cancelled
+        }
+    }
+}
+
+/// Waits briefly for output and keeps it. Returns whether nothing arrived.
+priv fn read_some(mut child: std.sys.IoChild, mut printed: Printed) -> bool fails { std.sys.IoError } {
+    let before = printed.output.len() + printed.errors.len()
+    if printed.output_open {
+        if bloodkeep.pipes.read_out(mut child, mut printed.output, WAIT_NS)? is .Some(n) { printed.output_open = n > 0 }
+    } else {
+        let _ = child.wait_within(WAIT_NS)?
+    }
+    bloodkeep.pipes.read_errors(mut child, mut printed.errors)?
+    printed.output.len() + printed.errors.len() == before
+}
