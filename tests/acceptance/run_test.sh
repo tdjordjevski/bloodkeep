@@ -128,9 +128,10 @@ EOF
 
 test_run_still_reports_if_the_next_iteration_cannot_start() {
   new_project repo
-  # Keeps a real `claude` off the PATH.
-  local PATH=/usr/bin:/bin breakage
-  for breakage in 'rm "$0"' 'chmod -x "$0"' 'rm -r .bloodkeep/logs'; do
+  local breakage breakages=('rm "$0"' 'chmod -x "$0"' 'rm -r .bloodkeep/logs')
+  # Windows can't delete a running program, but it can rename one. It has no executable bit.
+  if on_windows; then breakages=('mv "${0%/*}/claude.exe" "${0%/*}/gone"' 'rm -r .bloodkeep/logs'); fi
+  for breakage in "${breakages[@]}"; do
     fake_agent <<EOF
 echo "$breakage" >>work && git add work && git commit -qm "Before: $(printf %s "$breakage" | tr -d '"$')"
 echo unfinished >>work
@@ -263,7 +264,6 @@ test_run_refuses_without_a_config_or_prompt() {
 
 test_run_refuses_if_claude_is_missing() {
   new_project repo
-  local PATH=/usr/bin:/bin
   bloodkeep run
   expect_code 2
   expect_contains "$err" "can't find \`claude\`"

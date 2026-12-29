@@ -23,6 +23,8 @@ for file in "$here"/acceptance/*_test.sh; do . "$file"; done
 root=$(mktemp -d "${TMPDIR:-/tmp}/bloodkeep-tests.XXXXXX") || exit 1
 trap 'rm -rf "$root"' EXIT
 isolate_git "$root"
+build_fake_agent "$root" "$here/acceptance" || exit 1
+hide_real_claude || exit 1
 
 passed=0
 failed=0
