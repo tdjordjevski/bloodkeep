@@ -16,6 +16,10 @@ pub fn config() -> str {
     # `bloodkeep run --iteration-limit N` overrides this.
     # iteration_limit = 1
 
+    # Whether a run may start on the default branch or a detached HEAD, where the agent would commit.
+    # `bloodkeep run --allow-default-branch` allows it for one run.
+    # allow_default_branch = false
+
     # The text the agent gives to say no tasks are left, which ends the run. The prompt has to tell it to.
     # completion_signal = "${bloodkeep.config.DEFAULT_COMPLETION_SIGNAL}"
 

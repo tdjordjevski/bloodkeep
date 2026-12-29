@@ -9,6 +9,9 @@ isolate_git() {
   export GIT_CEILING_DIRECTORIES
 }
 
+# What a successful agent prints last.
+success='{"type":"result","subtype":"success","is_error":false,"result":"All done.","permission_denials":[]}'
+
 fail() {
   echo "$*"
   exit 1
@@ -29,6 +32,8 @@ new_repo() {
 # The script gets the prompt as its input. It's a Bash script itself, so this doesn't work on Windows yet.
 fake_agent() {
   mkdir -p "$test_dir/agent" "$test_dir/bin"
+  # A new file, because an agent that's still running may be reading the old one.
+  rm -f "$test_dir/bin/claude"
   {
     echo '#!/usr/bin/env bash'
     printf 'agent=%q\n' "$test_dir/agent"
@@ -41,7 +46,7 @@ fake_agent() {
   PATH="$test_dir/bin:$PATH"
 }
 
-# A repo that's ready for `bloodkeep run`, with "Do the work" as its prompt.
+# A repo that's ready for `bloodkeep run`, on the branch `work` with "Do the work" as its prompt.
 new_project() {
   new_repo "$1"
   mkdir .bloodkeep
@@ -50,6 +55,13 @@ new_project() {
   echo /logs/ >.bloodkeep/.gitignore
   git add .bloodkeep
   git commit -q -m "Set up Bloodkeep"
+  git checkout -q -b work
+}
+
+# Adds a line to the project's config and commits it.
+configure() {
+  echo "$1" >>.bloodkeep/config.toml
+  git commit -q -m "Configure Bloodkeep" .bloodkeep/config.toml
 }
 
 # Waits up to ten seconds for a command to succeed.

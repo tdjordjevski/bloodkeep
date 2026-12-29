@@ -1,8 +1,5 @@
 # `bloodkeep run`
 
-# What a successful agent prints last.
-success='{"type":"result","subtype":"success","is_error":false,"result":"All done.","permission_denials":[]}'
-
 test_run_starts_claude_with_the_prompt() {
   new_project repo
   mkdir sub
@@ -37,7 +34,7 @@ EOF
 
 test_run_repeats_up_to_the_iteration_limit() {
   new_project repo
-  echo 'iteration_limit = 3' >>.bloodkeep/config.toml
+  configure 'iteration_limit = 3'
   fake_agent <<EOF
 cat >>"\$agent/prompts"
 echo '$success'
@@ -55,7 +52,7 @@ EOF
 
 test_run_iteration_limit_flag_wins_over_the_config() {
   new_project repo
-  echo 'iteration_limit = 3' >>.bloodkeep/config.toml
+  configure 'iteration_limit = 3'
   fake_agent <<EOF
 echo '$success'
 EOF
@@ -86,7 +83,7 @@ EOF
 
 test_run_uses_the_configured_completion_signal() {
   new_project repo
-  echo 'completion_signal = "NO TASKS LEFT"' >>.bloodkeep/config.toml
+  configure 'completion_signal = "NO TASKS LEFT"'
   fake_agent <<'EOF'
 text='<promise>COMPLETE</promise>'
 [ "$(wc -l <"$agent/starts")" -lt 2 ] || text='NO TASKS LEFT'
@@ -101,6 +98,7 @@ EOF
 test_run_ignores_the_completion_signal_outside_the_agents_messages() {
   new_project repo
   echo 'Say <promise>COMPLETE</promise> at the end' >.bloodkeep/prompt.md
+  git commit -qam "Change the prompt"
   fake_agent <<EOF
 echo '{"type":"user","message":{"content":"Say <promise>COMPLETE</promise> at the end"}}'
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"echo <promise>COMPLETE</promise>"}}]}}'
@@ -139,7 +137,8 @@ echo unfinished >>work
 $breakage
 echo '$success'
 EOF
-    bloodkeep run --iteration-limit 3
+    # Each round leaves changes for the next.
+    bloodkeep run --allow-dirty --iteration-limit 3
     expect_code 1
     expect_contains "$out" "Failed: "
     expect_contains "$out" "Iterations: 1 of 3"
@@ -217,7 +216,7 @@ test_run_refuses_a_bad_iteration_limit() {
 
 test_run_uses_the_configured_model() {
   new_project repo
-  echo 'model = "opus"' >>.bloodkeep/config.toml
+  configure 'model = "opus"'
   fake_agent <<<"echo '$success'"
   bloodkeep run
   expect_code 0
@@ -340,11 +339,12 @@ test_run_lists_the_first_commits_of_a_repo() {
   new_project repo
   rm -rf .git
   git init -q
+  git checkout -q -b work
   fake_agent <<EOF
 git add . && git commit -qm "Very first"
 echo '$success'
 EOF
-  bloodkeep run
+  bloodkeep run --allow-dirty
   expect_code 0
   expect_contains "$out" "Very first"
 }
@@ -448,6 +448,7 @@ EOF
 test_run_sends_a_long_prompt() {
   new_project repo
   head -c 500000 /dev/zero | tr '\0' x >.bloodkeep/prompt.md
+  git commit -qam "Change the prompt"
   fake_agent <<EOF
 wc -c >"\$agent/size"
 echo '$success'

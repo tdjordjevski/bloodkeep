@@ -14,6 +14,10 @@ pub enum Command {
     Run {
         @cli.Command(help: "The most iterations to run, instead of the config's iteration_limit", value_name: "N")
         iteration_limit: Option<u64>,
+        @cli.Command(help: "Run even on the default branch or a detached HEAD")
+        allow_default_branch: bool,
+        @cli.Command(help: "Run even with uncommitted changes")
+        allow_dirty: bool,
     },
 }
 
@@ -23,9 +27,9 @@ priv fn dispatch(command: Command) -> u8
     fails { std.sys.IoError, Refused } {
     match command {
         .Init => { bloodkeep.init.create()?; 0 },
-        .Run { iteration_limit } => {
+        .Run { iteration_limit, allow_default_branch, allow_dirty } => {
             if iteration_limit == .Some(0) { fail Refused { reason: "--iteration-limit must be 1 or more" } }
-            bloodkeep.run.start(iteration_limit)?
+            bloodkeep.run.start(bloodkeep.run.Flags { iteration_limit, allow_default_branch, allow_dirty })?
         },
     }
 }

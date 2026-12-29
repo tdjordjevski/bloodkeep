@@ -42,5 +42,7 @@ priv fn next_steps(root: str) -> str {
            git add .bloodkeep
            git commit -m "Set up Bloodkeep"
 
+      4. Switch to a feature branch, because a run won't start on the default branch unless you allow it.
+
     """
 }

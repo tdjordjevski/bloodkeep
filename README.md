@@ -26,6 +26,20 @@ A run is made up of iterations. Each one starts a fresh [Claude Code](https://co
 
 While the agent works, you see its messages and actions, a line each. Its full output is saved in `.bloodkeep/logs/`, one file per iteration. The run ends with a summary: why it ended, the number of iterations, the last agent's closing message, the commits made, any actions that auto mode blocked, and the logs.
 
+### Before a run starts
+
+A run refuses to start if it isn't safe to. It says why and exits with code 2, without starting the agent.
+
+| Refused | To override it |
+|---|---|
+| You're on the default branch, or HEAD is detached | `--allow-default-branch`, or `allow_default_branch = true` in the config |
+| There are uncommitted changes, including new files that aren't ignored | `--allow-dirty` |
+| Another run is using the same checkout | No override. Wait for it to end, or stop it. The message gives its process ID. |
+
+- **The default branch** is the one your local `origin/HEAD` names. If that isn't set, both `main` and `master` count as default branches. Upper and lower case count as the same. This never uses the network, so if the default branch has changed on the remote, update your copy with `git remote set-head origin --auto`.
+- **Uncommitted changes** never include Bloodkeep's own logs and lock, even if the logs aren't ignored.
+- **The lock** is `bloodkeep.lock` in the checkout's Git directory. The operating system releases it when a run ends, even after a crash, so you never need to delete it. Other checkouts of the repo, such as Git worktrees, have their own. If a run crashes, its agent may still be working, and the lock doesn't protect against that.
+
 ### When a run ends
 
 - **The iteration limit is reached.** It's 1 by default. Set `iteration_limit` in the config, or `--iteration-limit` for one run, which wins over the config.
@@ -45,6 +59,7 @@ Settings are in `.bloodkeep/config.toml`. A run won't start if one is unknown or
 | `sandbox` | Required | Where the agent runs. Only `"none"` is supported: directly on your machine. |
 | `model` | Claude Code's default | The model to use, such as `"opus"` |
 | `iteration_limit` | `1` | The most iterations in one run. `--iteration-limit N` overrides it. |
+| `allow_default_branch` | `false` | Whether a run may start on the default branch or a detached HEAD. `--allow-default-branch` allows it for one run. |
 | `completion_signal` | `"<promise>COMPLETE</promise>"` | The text the agent gives to say no tasks are left |
 
 ### Exit codes
@@ -53,7 +68,7 @@ Settings are in `.bloodkeep/config.toml`. A run won't start if one is unknown or
 |---|---|
 | 0 | The run reached the iteration limit or got the completion signal |
 | 1 | An agent failed, or something else went wrong |
-| 2 | Nothing was started, because the command, the settings or the setup isn't right |
+| 2 | Nothing was started, because the command, the settings or the setup isn't right, or it wasn't safe to start |
 
 `bloodkeep --help` lists the commands and flags.
 

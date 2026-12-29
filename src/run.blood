@@ -1,6 +1,17 @@
 /// `bloodkeep run`: starts a fresh agent on the project's prompt for each iteration, then reports what they did.
 namespace bloodkeep.run
 
+/// What the command line asked for.
+@derive(Copy)
+pub struct Flags {
+    /// Overrides the config's limit.
+    pub iteration_limit: Option<u64>,
+    /// Allows the default branch and a detached HEAD, whatever the config says.
+    pub allow_default_branch: bool,
+    /// Allows uncommitted changes.
+    pub allow_dirty: bool,
+}
+
 /// Why a run ended.
 priv enum Ending {
     LimitReached,
@@ -23,9 +34,10 @@ priv struct Tally {
     logs: Vec<str>,
 }
 
-/// Runs iterations until an agent gives the completion signal or fails, or the limit is reached. `limit_flag` overrides the config's limit.
+/// Runs iterations until an agent gives the completion signal or fails, or the limit is reached.
+/// Refuses if it isn't safe to begin.
 /// Returns the exit code: 0 if every agent succeeded, 1 if one failed.
-pub fn start(limit_flag: Option<u64>) -> u8
+pub fn start(flags: Flags) -> u8
     needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError, bloodkeep.Refused } {
     let root = bloodkeep.git.root()?
@@ -33,7 +45,12 @@ pub fn start(limit_flag: Option<u64>) -> u8
     let config = bloodkeep.config.parse(read_required(dir, "config.toml")?)?
     let prompt = read_required(dir, "prompt.md")?
     if prompt.trim() == "" { fail bloodkeep.Refused { reason: ".bloodkeep/prompt.md is empty. Tell the agent what to do there." } }
-    let limit = limit_flag ?? config.iteration_limit
+    let limit = flags.iteration_limit ?? config.iteration_limit
+    // Before the other checks, because another run's agent may be the one changing this checkout.
+    let lock = bloodkeep.lock.take(root)?
+    defer std.sys.Fs.close_quiet(move lock)
+    if !flags.allow_default_branch && !config.allow_default_branch { bloodkeep.guard.check_branch(root)? }
+    if !flags.allow_dirty { bloodkeep.guard.check_changes(root)? }
 
     std.sys.Fs.make_dir_all(std.path.join(dir, "logs"))?
     let tally = Tally { iterations: 0, message: "", commits: [], commits_missing: false, blocked: [], logs: [] }
@@ -75,8 +92,8 @@ priv fn iterate(root: str, prompt: str, config: bloodkeep.config.Config, limit: 
     tally.message = outcome.message.clone()
     tally.logs.push(log)
     add_new(mut tally.blocked, outcome.blocked)
-    match bloodkeep.git.has_changes(root)? {
-        .Some(changed) => if changed { std.sys.Stdio.eprintln("bloodkeep: warning: iteration $current left uncommitted changes") },
+    match bloodkeep.git.changes(root)? {
+        .Some(changes) => if changes.len() > 0 { std.sys.Stdio.eprintln("bloodkeep: warning: iteration $current left uncommitted changes") },
         .None => std.sys.Stdio.eprintln("bloodkeep: warning: Git couldn't check for uncommitted changes after iteration $current"),
     }
     if outcome.error is .Some(error) { return .Some(.Failed { error: error.clone() }) }

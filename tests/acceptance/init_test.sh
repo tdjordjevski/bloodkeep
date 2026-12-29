@@ -27,6 +27,7 @@ test_init_says_what_to_edit_and_commit() {
   expect_contains "$out" .bloodkeep/prompt.md
   expect_contains "$out" "before the first run"
   expect_contains "$out" "git add .bloodkeep"
+  expect_contains "$out" "feature branch"
 }
 
 test_init_starter_prompt_explains_the_work() {

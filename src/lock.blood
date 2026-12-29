@@ -1,0 +1,30 @@
+/// The lock that keeps a checkout to one run at a time.
+///
+/// The operating system holds it for as long as the run's process has the file open, so a crash
+/// releases it too. The file itself always stays, and only says who took the lock last. It's in the
+/// Git directory, where `git clean` can't delete it and it never counts as an uncommitted change.
+namespace bloodkeep.lock
+
+/// Takes the lock of the checkout at `root`, or refuses if another run has it. Closing the file releases it.
+pub fn take(root: str) -> std.os.Fd
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, bloodkeep.Refused } {
+    let path = std.path.join(bloodkeep.git.own_dir(root)?, "bloodkeep.lock")
+    let file = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.lock(file, .ExclusiveNonBlocking) catch {
+        std.sys.IoError { kind, .. } if kind == .WouldBlock => fail bloodkeep.Refused {
+            reason: "another run is already using this checkout${holder(path)}. Wait for it to end, or stop it first.",
+        },
+        _ => ?,
+    }
+    let started = std.time.format_civil(std.time.utc(std.time.Timestamp { ns: std.time.wall_ns() }), "%Y-%m-%d %H:%M:%S UTC")
+    std.sys.Fs.truncate(file, 0)?
+    std.sys.Fs.write_all(file, std.bytes.of_str("process ${std.sys.Process.pid()}, started $started\n").view_of())?
+    file
+}
+
+/// Who has the lock, or "" if they haven't written that yet.
+priv fn holder(path: str) -> str needs { std.sys.Fs } {
+    let text = bloodkeep.text.one_line(std.sys.Fs.read_text(path) ?? "", 120)
+    if text == "" { "" } else { " ($text)" }
+}
