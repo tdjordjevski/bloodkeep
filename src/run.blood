@@ -17,7 +17,7 @@ pub fn start() -> u8
     let shown_log = ".bloodkeep/logs/$log_name"
     std.sys.Stdio.write_out("Starting Claude Code. Its full output goes to $shown_log\n")?
     let before = bloodkeep.git.head(root)?
-    let outcome = bloodkeep.agent.Agent.run(bloodkeep.agent.Job {
+    let outcome = bloodkeep.agent.Agent.run(bloodkeep.agent.Iteration {
         prompt, model: config.model, dir: root.clone(), log_path: std.path.join(logs, log_name),
     })?
     let commits = bloodkeep.git.commits_since(root, before)?

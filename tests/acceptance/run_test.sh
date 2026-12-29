@@ -214,6 +214,21 @@ EOF
   done
 }
 
+test_run_stops_the_agent_if_nobody_reads_the_progress() {
+  new_project repo
+  fake_agent <<'EOF'
+trap '' PIPE
+echo $$ >"$agent/pid"
+sleep 0.5
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}'
+sleep 5
+echo finished >"$agent/finished"
+EOF
+  "$BLOODKEEP" run 2>/dev/null </dev/null | head -1 >/dev/null
+  if kill -0 "$(cat "$test_dir/agent/pid")" 2>/dev/null; then fail "the agent is still running"; fi
+  expect_missing "$test_dir/agent/finished"
+}
+
 test_run_waits_for_an_agent_that_closes_its_output() {
   new_project repo
   fake_agent <<EOF
@@ -260,4 +275,8 @@ test_help_lists_the_commands() {
   expect_contains "$out" "init"
   expect_contains "$out" "run"
   expect_contains "$out" "--help"
+  bloodkeep run --help
+  expect_code 0
+  bloodkeep inti --help
+  expect_code 2
 }

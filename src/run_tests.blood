@@ -1,13 +1,13 @@
 namespace bloodkeep.run
 
 priv layer Succeeds: bloodkeep.agent.Agent {
-    fn run(_job: bloodkeep.agent.Job) -> bloodkeep.agent.Outcome {
+    fn run(_iteration: bloodkeep.agent.Iteration) -> bloodkeep.agent.Outcome {
         bloodkeep.agent.Outcome { error: .None, message: "All done.", blocked: ["Bash: git push"] }
     }
 }
 
 priv layer Fails: bloodkeep.agent.Agent {
-    fn run(_job: bloodkeep.agent.Job) -> bloodkeep.agent.Outcome {
+    fn run(_iteration: bloodkeep.agent.Iteration) -> bloodkeep.agent.Outcome {
         bloodkeep.agent.Outcome { error: .Some("it broke"), message: "", blocked: [] }
     }
 }

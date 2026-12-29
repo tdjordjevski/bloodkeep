@@ -4,7 +4,7 @@ namespace bloodkeep.claude
 pub enum Event {
     /// Something to show while the agent works, a line each.
     Progress { lines: Vec<str> },
-    /// The last event, saying how the agent finished.
+    /// How the agent finished. There can be several, and the last one counts.
     Finished { outcome: bloodkeep.agent.Outcome },
     Other,
 }

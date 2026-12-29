@@ -12,18 +12,19 @@ priv const ERROR_TAIL: u64 = 2000
 
 /// What has been seen of a running agent.
 priv struct Seen {
-    out: std.bytes.Bytes,
-    err: std.bytes.Bytes,
+    /// Output still waiting for the end of its line.
+    pending_out: std.bytes.Bytes,
+    pending_err: std.bytes.Bytes,
     error_tail: str,
     finished: Option<bloodkeep.agent.Outcome>,
 }
 
-pub fn run(job: bloodkeep.agent.Job) -> bloodkeep.agent.Outcome
+pub fn run(iteration: bloodkeep.agent.Iteration) -> bloodkeep.agent.Outcome
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, bloodkeep.Refused } {
     let cmd = std.sys.command("claude")
-    cmd.cwd = job.dir.clone()
+    cmd.cwd = iteration.dir.clone()
     cmd.args = ["-p", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose"]
-    if job.model is .Some(model) {
+    if iteration.model is .Some(model) {
         cmd.args.push("--model")
         cmd.args.push(model.clone())
     }
@@ -33,15 +34,15 @@ pub fn run(job: bloodkeep.agent.Job) -> bloodkeep.agent.Outcome
         },
         _ => ?,
     }
-    let log = std.sys.Fs.open(job.log_path, .CreateNew) catch {
+    let log = std.sys.Fs.open(iteration.log_path, .CreateNew) catch {
         e => {
             child.abort()
             fail e
         },
     }
     defer std.sys.Fs.close_quiet(move log)
-    let seen = Seen { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), error_tail: "", finished: .None }
-    let ended = try follow(mut child, job.prompt, log, mut seen)
+    let seen = Seen { pending_out: std.bytes.Bytes.new(), pending_err: std.bytes.Bytes.new(), error_tail: "", finished: .None }
+    let ended = try follow(mut child, iteration.prompt, log, mut seen)
     // The agent has exited, or following it failed. Either way, this stops the rest of its process group.
     child.abort()
     match ended {
@@ -74,16 +75,16 @@ priv fn follow(mut child: std.sys.IoChild, prompt: str, log: std.os.Fd, mut seen
             quiet = true
             if exit is .None { let _ = child.wait_within(WAIT_NS)? }
         }
-        handle_out(take_lines(mut seen.out, chunk), log, mut seen)?
+        handle_out(take_lines(mut seen.pending_out, chunk), log, mut seen)?
         if drain_errors(mut child, log, mut seen)? { quiet = false }
         if exit is .Some(status) {
             let now = std.sys.Clock.now()
             let since = exited_at ?? now
             exited_at = .Some(since)
             if quiet || now - since > DRAIN_NS {
-                let rest = std.mem.replace(mut seen.out, std.bytes.Bytes.new())
+                let rest = std.mem.replace(mut seen.pending_out, std.bytes.Bytes.new())
                 handle_out(rest, log, mut seen)?
-                std.sys.Fs.write_all(log, seen.err.view_of())?
+                std.sys.Fs.write_all(log, seen.pending_err.view_of())?
                 return status
             }
         }
@@ -128,7 +129,7 @@ priv fn drain_errors(mut child: std.sys.IoChild, log: std.os.Fd, mut seen: Seen)
         let from = seen.error_tail.floor_char_boundary(seen.error_tail.len() - ERROR_TAIL)
         seen.error_tail = seen.error_tail[from..].clone()
     }
-    let lines = take_lines(mut seen.err, chunk)
+    let lines = take_lines(mut seen.pending_err, chunk)
     std.sys.Fs.write_all(log, lines.view_of())?
     true
 }
@@ -147,13 +148,14 @@ priv fn take_lines(mut pending: std.bytes.Bytes, chunk: std.bytes.Bytes) -> std.
     lines
 }
 
-/// Logs complete lines of output and shows the progress in them.
+/// Logs complete lines of output and shows the progress in them. If nobody can see the progress any
+/// more, this fails rather than letting SIGPIPE end Bloodkeep while the agent runs on.
 priv fn handle_out(lines: std.bytes.Bytes, log: std.os.Fd, mut seen: Seen) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if lines.is_empty() { return }
     std.sys.Fs.write_all(log, lines.view_of())?
     for line in std.sys.decode_utf8_lossy(lines.view_of().to_vec()).lines() {
         match read_event(line) {
-            .Progress { lines: shown } => for text in shown { std.sys.Stdio.write_out("  $text\n")? },
+            .Progress { lines: shown } => for text in shown { std.sys.Stdio.write_out_no_sigpipe("  $text\n")? },
             .Finished { outcome } => { seen.finished = .Some(with_earlier_blocked(outcome, seen.finished)) },
             .Other => {},
         }

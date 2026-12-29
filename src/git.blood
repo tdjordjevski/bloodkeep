@@ -20,27 +20,26 @@ pub fn root() -> str needs { std.sys.Process } fails { std.sys.IoError, bloodkee
 
 /// The current commit, or `.None` if there are no commits yet.
 pub fn head(root: str) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command("git")
-    cmd.cwd = root.clone()
-    cmd.args = ["rev-parse", "--verify", "--quiet", "HEAD"]
-    try {
-        .Some(std.sys.Process.run(cmd)?.stdout.trim())
-    } catch {
-        std.sys.Nonzero { .. } => .None,
-        _ => ?,
-    }
+    let found = output(root, ["rev-parse", "--verify", "--quiet", "HEAD"])?
+    if found is .Some(commit) { .Some(commit.trim()) } else { .None }
 }
 
 /// The commits added since `before`, oldest first, each as its short hash and subject.
 /// `.None` if Git can't list them.
 pub fn commits_since(root: str, before: Option<str>) -> Option<Vec<str>> needs { std.sys.Process } fails { std.sys.IoError } {
     if head(root)? is .None { return .Some([]) }
+    let range = if before is .Some(commit) { "$commit..HEAD" } else { "HEAD" }
+    let listed = output(root, ["log", "--reverse", "--no-show-signature", "--no-decorate", "--format=%h %s", range, "--"])?
+    if listed is .Some(text) { .Some(text.lines()) } else { .None }
+}
+
+/// What `git` prints when run in `root`, or `.None` if it reports an error.
+priv fn output(root: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("git")
     cmd.cwd = root.clone()
-    let range = if before is .Some(commit) { "$commit..HEAD" } else { "HEAD" }
-    cmd.args = ["log", "--reverse", "--no-show-signature", "--no-decorate", "--format=%h %s", range, "--"]
+    cmd.args = args.clone()
     try {
-        .Some(std.sys.Process.run(cmd)?.stdout.lines())
+        .Some(std.sys.Process.run(cmd)?.stdout)
     } catch {
         std.sys.Nonzero { .. } => .None,
         _ => ?,

@@ -20,15 +20,20 @@ priv fn help() -> str {
     """
 }
 
+priv fn is_help(arg: str) -> bool { arg == "--help" || arg == "-h" }
+
 /// Runs the command and returns the exit code.
 priv fn dispatch(args: Vec<str>) -> u8
     needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError, Refused } {
-    for arg in args {
-        if arg == "--help" || arg == "-h" { std.sys.Stdio.write_out(help())?; return 0 }
+    let command = if args.len() > 0 { args[0].clone() } else { "" }
+    let known = command == "init" || command == "run"
+    if (args.len() == 1 && is_help(command)) || (args.len() == 2 && known && is_help(args[1])) {
+        std.sys.Stdio.write_out(help())?
+        return 0
     }
-    if args.len() == 1 && args[0] == "init" { bloodkeep.init.create()?; return 0 }
-    if args.len() == 1 && args[0] == "run" { return bloodkeep.run.start()? }
+    if args.len() == 1 && command == "init" { bloodkeep.init.create()?; return 0 }
+    if args.len() == 1 && command == "run" { return bloodkeep.run.start()? }
     fail Refused { reason: "usage: bloodkeep init | run | --help" }
 }
 
