@@ -108,13 +108,23 @@ blood build -o out/bloodkeep.exe
 ## Test
 
 ```sh
-blood test                             # logic tests, written in Blood
-tests/acceptance.sh out/bloodkeep      # acceptance tests, against a built executable
+blood test                                  # logic tests, written in Blood
+go test -C tests/acceptance -count=1        # acceptance tests, written in Go, against out/bloodkeep
 ```
 
-The acceptance tests are Bash scripts that run the executable in temporary repos. They accept any executable, so build first or you'll test an old one. Add part of a test's name to run only matching tests, such as `tests/acceptance.sh out/bloodkeep subdirectory`. One test takes a minute, because it waits for a fixed time limit. New tests are functions named `test_*` in `tests/acceptance/*_test.sh`.
+The acceptance tests run a built executable in temporary repos, so build first or you'll test an old one. They need Go 1.27, which `mise install` also gets. Bloodkeep itself doesn't. They take a little over a minute, because one test waits for a fixed time limit and the others run alongside it.
 
-The tests use a fake `claude`, and take the real one off PATH so they can't start it. On Windows, run them in Git Bash with `out/bloodkeep.exe`. They build the fake with Blood first, so they need the same tools as the build.
+```sh
+go test -C tests/acceptance -count=1 -run CtrlC                    # only tests whose names match
+go test -C tests/acceptance -count=1 -bloodkeep=path/to/bloodkeep  # another executable, relative to the top of the repo
+```
+
+- **`-count=1`** makes Go run them again even if it has a result from before.
+- **Skipped tests** are listed at the end with the reason. A few don't apply to Windows. Add `-v` to list every test.
+- **The real Claude Code** can't be started. The tests use a fake `claude`, and take the real one off PATH. They don't use your Git settings either.
+- **New tests** go in `tests/acceptance/*_test.go`. Start each with `newProject`, `newRepo` or `newWorkspace`, which give it a folder of its own and run it in parallel. What a fake agent does is a Go function, made with `newAgent`.
+
+The older Bash version of these tests, `tests/acceptance.sh out/bloodkeep`, stays until the Go one has passed on macOS as well as Windows. Don't add tests to it.
 
 Before committing, also run `blood check` and `blood lint`.
 
