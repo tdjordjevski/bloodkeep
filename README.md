@@ -14,24 +14,23 @@ This creates `.bloodkeep/` at the top of the repo, with a config file, a starter
 
 ## Build
 
-On macOS 15 or later (arm64) you need Clang 16 or later, which comes with the Xcode Command Line Tools, and [mise](https://mise.jdx.dev). `mise.toml` and `package.blood` pin Blood to 0.0.25.
+On macOS 15 or later (arm64) you need Clang 16 or later, which comes with the Xcode Command Line Tools, and Blood 0.0.25. With [mise](https://mise.jdx.dev) [activated in your shell](https://mise.jdx.dev/getting-started.html), `mise install` gets the right version of Blood.
 
 ```sh
 mise install
-mkdir -p out
-mise exec -- blood build -o out/bloodkeep
+blood build -o out/bloodkeep
 ```
 
 ## Test
 
 ```sh
-mise exec -- blood test                # logic tests, written in Blood
+blood test                             # logic tests, written in Blood
 tests/acceptance.sh out/bloodkeep      # acceptance tests, against a built executable
 ```
 
 The acceptance tests are Bash scripts that run the executable in temporary repos. They accept any executable, so build first or you'll test an old one. Add part of a test's name to run only matching tests, such as `tests/acceptance.sh out/bloodkeep subdirectory`. New tests are functions named `test_*` in `tests/acceptance/*_test.sh`.
 
-Before committing, also run `mise exec -- blood check` and `mise exec -- blood lint`.
+Before committing, also run `blood check` and `blood lint`.
 
 ## Credits
 
