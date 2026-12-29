@@ -24,7 +24,8 @@ new_repo() {
 }
 
 # Puts a fake `claude` first on PATH, which runs the Bash script given as input. Before that, it
-# saves its arguments in $test_dir/agent/args, a line each, and its folder in $test_dir/agent/cwd.
+# saves its arguments in $test_dir/agent/args, a line each, and its folder in $test_dir/agent/cwd,
+# and adds a line to $test_dir/agent/starts.
 # The script gets the prompt as its input. It's a Bash script itself, so this doesn't work on Windows yet.
 fake_agent() {
   mkdir -p "$test_dir/agent" "$test_dir/bin"
@@ -33,6 +34,7 @@ fake_agent() {
     printf 'agent=%q\n' "$test_dir/agent"
     echo 'printf "%s\n" "$@" >"$agent/args"'
     echo 'pwd -P >"$agent/cwd"'
+    echo 'echo started >>"$agent/starts"'
     cat
   } >"$test_dir/bin/claude"
   chmod +x "$test_dir/bin/claude"
@@ -85,6 +87,13 @@ in: $1" ;; esac
 expect_lacks() {
   case $1 in *"$2"*) fail "did not expect to find: $2
 in: $1" ;; esac
+}
+
+# Checks how often the fake agent started.
+expect_starts() {
+  local starts
+  starts=$(wc -l <"$test_dir/agent/starts")
+  [ "$starts" -eq "$1" ] || fail "expected $1 iterations, got $starts"
 }
 
 expect_file() {

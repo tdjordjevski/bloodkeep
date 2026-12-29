@@ -89,12 +89,12 @@ test_unknown_commands_are_refused() {
   new_repo repo
   bloodkeep
   expect_code 2
-  expect_contains "$err" "usage: bloodkeep init"
+  expect_contains "$err" "Usage: bloodkeep"
   bloodkeep inti
   expect_code 2
-  expect_contains "$err" "usage: bloodkeep init"
+  expect_contains "$err" "Usage: bloodkeep"
   bloodkeep init extra
   expect_code 2
-  expect_contains "$err" "usage: bloodkeep init"
+  expect_contains "$err" "Usage: bloodkeep"
   expect_missing .bloodkeep
 }

@@ -12,6 +12,13 @@ pub fn config() -> str {
     # The model Claude Code uses. Leave this out to use its default.
     # model = "opus"
 
+    # The most iterations in one run. Each starts a fresh agent that completes one task.
+    # `bloodkeep run --iteration-limit N` overrides this.
+    # iteration_limit = 1
+
+    # The text the agent gives to say no tasks are left, which ends the run. The prompt has to tell it to.
+    # completion_signal = "${bloodkeep.config.DEFAULT_COMPLETION_SIGNAL}"
+
     """
 }
 
@@ -42,7 +49,7 @@ pub fn prompt() -> str {
 
     If there is nothing left to work on, either now or after your commit, end your reply with this completion signal:
 
-    <promise>COMPLETE</promise>
+    ${bloodkeep.config.DEFAULT_COMPLETION_SIGNAL}
 
     It ends the run, so leave it out if any task is left.
 

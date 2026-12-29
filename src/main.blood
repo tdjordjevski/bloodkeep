@@ -4,42 +4,35 @@ namespace bloodkeep
 /// The request can't go ahead as given: bad input, or unsafe to start. Exits with 2.
 pub struct Refused { pub reason: str }
 
-priv fn help() -> str {
-    """
-    Bloodkeep runs a coding agent unattended against a Git repo.
-
-    usage: bloodkeep COMMAND
-
-    Commands:
-      init        Set up .bloodkeep/ in this repo
-      run         Start the agent on .bloodkeep/prompt.md
-
-    Flags:
-      -h, --help  Show this help
-
-    """
+/// Bloodkeep runs a coding agent unattended against a Git repo.
+@derive(Copy, cli.Command)
+@cli.Command(name: "bloodkeep")
+pub enum Command {
+    /// Set up .bloodkeep/ in this repo
+    Init,
+    /// Start the agent on .bloodkeep/prompt.md
+    Run {
+        @cli.Command(help: "The most iterations to run, instead of the config's iteration_limit", value_name: "N")
+        iteration_limit: Option<u64>,
+    },
 }
 
-priv fn is_help(arg: str) -> bool { arg == "--help" || arg == "-h" }
-
 /// Runs the command and returns the exit code.
-priv fn dispatch(args: Vec<str>) -> u8
+priv fn dispatch(command: Command) -> u8
     needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError, Refused } {
-    let command = if args.len() > 0 { args[0].clone() } else { "" }
-    let known = command == "init" || command == "run"
-    if (args.len() == 1 && is_help(command)) || (args.len() == 2 && known && is_help(args[1])) {
-        std.sys.Stdio.write_out(help())?
-        return 0
+    match command {
+        .Init => { bloodkeep.init.create()?; 0 },
+        .Run { iteration_limit } => {
+            if iteration_limit == .Some(0) { fail Refused { reason: "--iteration-limit must be 1 or more" } }
+            bloodkeep.run.start(iteration_limit)?
+        },
     }
-    if args.len() == 1 && command == "init" { bloodkeep.init.create()?; return 0 }
-    if args.len() == 1 && command == "run" { return bloodkeep.run.start()? }
-    fail Refused { reason: "usage: bloodkeep init | run | --help" }
 }
 
 pub fn main() -> u8 needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     try {
-        dispatch(std.os.args())?
+        dispatch(cli.parse<Command>(std.os.args())?)?
     } catch {
         Refused { reason } => {
             std.sys.Stdio.eprintln("bloodkeep: $reason")
@@ -49,5 +42,6 @@ pub fn main() -> u8 needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Env, s
             std.sys.Stdio.eprintln("bloodkeep: $path: $kind")
             1
         },
+        usage => cli.report(usage),
     }
 }

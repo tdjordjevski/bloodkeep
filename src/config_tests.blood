@@ -18,6 +18,28 @@ test "a model can be chosen" {
     assert parse("sandbox = \"none\"\nmodel = \"opus\"")?.model == .Some("opus")
 }
 
+test "the iteration limit defaults to 1 and can be raised" {
+    assert parse("sandbox = \"none\"")?.iteration_limit == 1
+    assert parse("sandbox = \"none\"\niteration_limit = 25")?.iteration_limit == 25
+}
+
+test "an iteration limit must be a whole number of at least 1" {
+    for value in ["0", "-3", "1.5", "\"5\""] {
+        assert refusal("sandbox = \"none\"\niteration_limit = $value").contains("`iteration_limit` must be")
+    }
+}
+
+test "the completion signal has a default and can be changed" {
+    assert parse("sandbox = \"none\"")?.completion_signal == "<promise>COMPLETE</promise>"
+    assert parse("sandbox = \"none\"\ncompletion_signal = \"DONE\"")?.completion_signal == "DONE"
+}
+
+test "a completion signal can't be empty or anything but text" {
+    for value in ["\"\"", "\" \"", "5"] {
+        assert refusal("sandbox = \"none\"\ncompletion_signal = $value").contains("`completion_signal` must be")
+    }
+}
+
 test "the starter config is accepted as it is" {
     assert parse(bloodkeep.templates.config())?.model == .None
 }

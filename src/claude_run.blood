@@ -16,6 +16,8 @@ priv struct Seen {
     pending_out: std.bytes.Bytes,
     pending_err: std.bytes.Bytes,
     error_tail: str,
+    /// Whether the agent has given the completion signal.
+    completed: bool,
     finished: Option<bloodkeep.agent.Outcome>,
 }
 
@@ -41,8 +43,8 @@ pub fn run(iteration: bloodkeep.agent.Iteration) -> bloodkeep.agent.Outcome
         },
     }
     defer std.sys.Fs.close_quiet(move log)
-    let seen = Seen { pending_out: std.bytes.Bytes.new(), pending_err: std.bytes.Bytes.new(), error_tail: "", finished: .None }
-    let ended = try follow(mut child, iteration.prompt, log, mut seen)
+    let seen = Seen { pending_out: std.bytes.Bytes.new(), pending_err: std.bytes.Bytes.new(), error_tail: "", completed: false, finished: .None }
+    let ended = try follow(mut child, iteration, log, mut seen)
     // The agent has exited, or following it failed. Either way, this stops the rest of its process group.
     child.abort()
     match ended {
@@ -53,10 +55,10 @@ pub fn run(iteration: bloodkeep.agent.Iteration) -> bloodkeep.agent.Outcome
 
 /// Feeds the agent its prompt and handles its output until it exits. Its output closing isn't the
 /// end: a process it started can hold that open, and the agent itself can close it early.
-priv fn follow(mut child: std.sys.IoChild, prompt: str, log: std.os.Fd, mut seen: Seen) -> std.sys.Exit
+priv fn follow(mut child: std.sys.IoChild, iteration: bloodkeep.agent.Iteration, log: std.os.Fd, mut seen: Seen) -> std.sys.Exit
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let unsent = std.bytes.Bytes.new()
-    unsent.push_str(prompt)
+    unsent.push_str(iteration.prompt)
     let sending = true
     let out_open = true
     let exited_at: Option<u64> = .None
@@ -75,7 +77,7 @@ priv fn follow(mut child: std.sys.IoChild, prompt: str, log: std.os.Fd, mut seen
             quiet = true
             if exit is .None { let _ = child.wait_within(WAIT_NS)? }
         }
-        handle_out(take_lines(mut seen.pending_out, chunk), log, mut seen)?
+        handle_out(take_lines(mut seen.pending_out, chunk), iteration.completion_signal, log, mut seen)?
         if drain_errors(mut child, log, mut seen)? { quiet = false }
         if exit is .Some(status) {
             let now = std.sys.Clock.now()
@@ -83,7 +85,7 @@ priv fn follow(mut child: std.sys.IoChild, prompt: str, log: std.os.Fd, mut seen
             exited_at = .Some(since)
             if quiet || now - since > DRAIN_NS {
                 let rest = std.mem.replace(mut seen.pending_out, std.bytes.Bytes.new())
-                handle_out(rest, log, mut seen)?
+                handle_out(rest, iteration.completion_signal, log, mut seen)?
                 std.sys.Fs.write_all(log, seen.pending_err.view_of())?
                 return status
             }
@@ -150,13 +152,19 @@ priv fn take_lines(mut pending: std.bytes.Bytes, chunk: std.bytes.Bytes) -> std.
 
 /// Logs complete lines of output and shows the progress in them. If nobody can see the progress any
 /// more, this fails rather than letting SIGPIPE end Bloodkeep while the agent runs on.
-priv fn handle_out(lines: std.bytes.Bytes, log: std.os.Fd, mut seen: Seen) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn handle_out(lines: std.bytes.Bytes, completion_signal: str, log: std.os.Fd, mut seen: Seen) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if lines.is_empty() { return }
     std.sys.Fs.write_all(log, lines.view_of())?
     for line in std.sys.decode_utf8_lossy(lines.view_of().to_vec()).lines() {
-        match read_event(line) {
-            .Progress { lines: shown } => for text in shown { std.sys.Stdio.write_out_no_sigpipe("  $text\n")? },
-            .Finished { outcome } => { seen.finished = .Some(with_earlier_blocked(outcome, seen.finished)) },
+        match read_event(line, completion_signal) {
+            .Progress { lines: shown, completed } => {
+                if completed { seen.completed = true }
+                for text in shown { std.sys.Stdio.write_out_no_sigpipe("  $text\n")? }
+            },
+            .Finished { outcome } => {
+                if outcome.completed { seen.completed = true }
+                seen.finished = .Some(with_earlier_blocked(outcome, seen.finished))
+            },
             .Other => {},
         }
     }
@@ -172,7 +180,7 @@ priv fn with_earlier_blocked(latest: bloodkeep.agent.Outcome, earlier: Option<bl
         }
     }
     for action in latest.blocked { blocked.push(action.clone()) }
-    bloodkeep.agent.Outcome { error: latest.error.clone(), message: latest.message.clone(), blocked }
+    bloodkeep.agent.Outcome { error: latest.error.clone(), completed: latest.completed, message: latest.message.clone(), blocked }
 }
 
 /// Combines the exit status with the result the agent reported, if it got that far.
@@ -186,10 +194,11 @@ priv fn conclude(exit: std.sys.Exit, seen: Seen) -> bloodkeep.agent.Outcome {
     if seen.finished is .Some(outcome) {
         let error: Option<str> = if outcome.error is .Some(reported) { .Some(reported.clone()) } else { crash }
         let message = if error.is_some() && outcome.message == "" { errors } else { outcome.message.clone() }
-        return bloodkeep.agent.Outcome { error, message, blocked: outcome.blocked.clone() }
+        return bloodkeep.agent.Outcome { error, completed: seen.completed, message, blocked: outcome.blocked.clone() }
     }
     bloodkeep.agent.Outcome {
         error: .Some(crash ?? "Claude Code ended without a result"),
+        completed: seen.completed,
         message: errors,
         blocked: [],
     }

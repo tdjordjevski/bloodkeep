@@ -1,6 +1,6 @@
 # bloodkeep
 
-Bloodkeep runs a coding agent unattended against a Git repo, one task at a time. It's early: `bloodkeep run` starts the agent once and doesn't loop yet. The plan is in [issue #1](https://github.com/tdjordjevski/bloodkeep/issues/1).
+Bloodkeep runs a coding agent unattended against a Git repo, one task at a time. It's early, and some safeguards are still missing. The plan is in [issue #1](https://github.com/tdjordjevski/bloodkeep/issues/1).
 
 ## Set up a project
 
@@ -15,17 +15,26 @@ This creates `.bloodkeep/` at the top of the repo, with a config file, a starter
 ## Run the agent
 
 ```sh
-bloodkeep run
+bloodkeep run                        # one iteration, unless the config sets another limit
+bloodkeep run --iteration-limit 10   # up to 10
 ```
 
-This starts [Claude Code](https://code.claude.com/docs) once in your current checkout, with `.bloodkeep/prompt.md` as its prompt. You need `claude` on your PATH and logged in. The prompt is sent exactly as written, so the `` !`command` `` lines in the starter prompt aren't filled in yet.
+A run is made up of iterations. Each one starts a fresh [Claude Code](https://code.claude.com/docs) in your current checkout, with `.bloodkeep/prompt.md` as its prompt, to complete one task. You need `claude` on your PATH and logged in. The prompt is sent exactly as written, so the `` !`command` `` lines in the starter prompt aren't filled in yet.
 
 > [!WARNING]
 > **Auto mode is not a sandbox.** Claude Code runs with `--permission-mode auto`, where it judges for itself which actions are safe. It works directly on your machine with your access, so a bad decision could change files outside the repo or expose credentials.
 
-While the agent works, you see its messages and actions, a line each. Its full output is saved in `.bloodkeep/logs/`. The run ends with a summary: the result, the commits made and any actions that auto mode blocked.
+While the agent works, you see its messages and actions, a line each. Its full output is saved in `.bloodkeep/logs/`, one file per iteration. The run ends with a summary: why it ended, the number of iterations, the last agent's closing message, the commits made, any actions that auto mode blocked, and the logs.
 
-The run ends when Claude Code exits. If the agent leaves a background command running, Claude Code waits for it, up to its own time limit of about 10 minutes. After that, Bloodkeep stops any processes left in its process group. If the agent fails, its commits and files are kept. Ctrl-C doesn't stop the agent yet ([#8](https://github.com/tdjordjevski/bloodkeep/issues/8)).
+### When a run ends
+
+- **The iteration limit is reached.** It's 1 by default. Set `iteration_limit` in the config, or `--iteration-limit` for one run, which wins over the config.
+- **The agent gives the completion signal**, which means no tasks are left. The run ends once that iteration finishes. The signal is `<promise>COMPLETE</promise>` by default, and `completion_signal` changes it. Your prompt has to tell the agent when to give it, as the starter prompt does. It counts anywhere in the agent's own messages, but not in the prompt, tool calls, tool output or a subagent's messages.
+- **The agent fails.** The run ends at once, without a retry.
+
+If an iteration leaves uncommitted changes, you get a warning and the run continues, so the next iteration can finish the work.
+
+An iteration ends when Claude Code exits. If the agent leaves a background command running, Claude Code waits for it, up to its own time limit of about 10 minutes. After that, Bloodkeep stops any processes left in its process group. If the agent fails, its commits and files are kept. Ctrl-C doesn't stop the agent yet ([#8](https://github.com/tdjordjevski/bloodkeep/issues/8)).
 
 ### Settings
 
@@ -35,13 +44,15 @@ Settings are in `.bloodkeep/config.toml`. A run won't start if one is unknown or
 |---|---|---|
 | `sandbox` | Required | Where the agent runs. Only `"none"` is supported: directly on your machine. |
 | `model` | Claude Code's default | The model to use, such as `"opus"` |
+| `iteration_limit` | `1` | The most iterations in one run. `--iteration-limit N` overrides it. |
+| `completion_signal` | `"<promise>COMPLETE</promise>"` | The text the agent gives to say no tasks are left |
 
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | The agent succeeded |
-| 1 | The agent failed, or something else went wrong |
+| 0 | The run reached the iteration limit or got the completion signal |
+| 1 | An agent failed, or something else went wrong |
 | 2 | Nothing was started, because the command, the settings or the setup isn't right |
 
 `bloodkeep --help` lists the commands and flags.

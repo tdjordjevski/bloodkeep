@@ -1,8 +1,31 @@
-/// `bloodkeep run`: starts the agent on the project's prompt and reports what it did.
+/// `bloodkeep run`: starts a fresh agent on the project's prompt for each iteration, then reports what they did.
 namespace bloodkeep.run
 
-/// Returns the exit code: 0 if the agent succeeded, 1 if it failed.
-pub fn start() -> u8
+/// Why a run ended.
+priv enum Ending {
+    LimitReached,
+    Completed,
+    Failed { error: str },
+}
+
+/// What a run has done so far. An iteration counts once its agent has finished.
+priv struct Tally {
+    iterations: u64,
+    /// The last agent's closing message.
+    message: str,
+    /// Each new commit's short hash and subject, oldest first.
+    commits: Vec<str>,
+    /// Whether Git failed to list some of the commits.
+    commits_missing: bool,
+    /// Actions that auto mode blocked in any iteration, without repeats.
+    blocked: Vec<str>,
+    /// Each iteration's log, relative to the top of the repo.
+    logs: Vec<str>,
+}
+
+/// Runs iterations until an agent gives the completion signal or fails, or the limit is reached. `limit_flag` overrides the config's limit.
+/// Returns the exit code: 0 if every agent succeeded, 1 if one failed.
+pub fn start(limit_flag: Option<u64>) -> u8
     needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError, bloodkeep.Refused } {
     let root = bloodkeep.git.root()?
@@ -10,19 +33,61 @@ pub fn start() -> u8
     let config = bloodkeep.config.parse(read_required(dir, "config.toml")?)?
     let prompt = read_required(dir, "prompt.md")?
     if prompt.trim() == "" { fail bloodkeep.Refused { reason: ".bloodkeep/prompt.md is empty. Tell the agent what to do there." } }
+    let limit = limit_flag ?? config.iteration_limit
 
-    let logs = std.path.join(dir, "logs")
-    std.sys.Fs.make_dir_all(logs)?
-    let log_name = "${timestamp()}.log"
-    let shown_log = ".bloodkeep/logs/$log_name"
-    std.sys.Stdio.write_out("Starting Claude Code. Its full output goes to $shown_log\n")?
-    let before = bloodkeep.git.head(root)?
+    std.sys.Fs.make_dir_all(std.path.join(dir, "logs"))?
+    let tally = Tally { iterations: 0, message: "", commits: [], commits_missing: false, blocked: [], logs: [] }
+    let ending: Ending = .LimitReached
+    while tally.iterations < limit {
+        let before = bloodkeep.git.head(root)?
+        // Once an agent may have done some work, anything that goes wrong still leads to the summary.
+        let ended = iterate(root, prompt, config, limit, mut tally) catch {
+            bloodkeep.Refused { reason } if tally.iterations > 0 => .Some(Ending.Failed { error: reason }),
+            std.sys.IoError { kind, path } => .Some(Ending.Failed { error: "$path: $kind" }),
+            _ => ?,
+        }
+        if bloodkeep.git.commits_since(root, before)? is .Some(made) {
+            add_new(mut tally.commits, made)
+        } else {
+            tally.commits_missing = true
+        }
+        if ended is .Some(why) {
+            ending = why.clone()
+            break
+        }
+    }
+    std.sys.Stdio.write_out(summary(ending, limit, tally))?
+    if ending is .Failed { .. } { 1 } else { 0 }
+}
+
+/// Runs the next iteration and adds it to `tally`. Returns why the run has to end, or `.None` if it can go on.
+priv fn iterate(root: str, prompt: str, config: bloodkeep.config.Config, limit: u64, mut tally: Tally) -> Option<Ending>
+    needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, bloodkeep.Refused } {
+    let log = ".bloodkeep/logs/${timestamp()}.log"
+    let current = tally.iterations + 1
+    std.sys.Stdio.write_out("Iteration $current of $limit: starting Claude Code. Its full output goes to $log\n")?
     let outcome = bloodkeep.agent.Agent.run(bloodkeep.agent.Iteration {
-        prompt, model: config.model, dir: root.clone(), log_path: std.path.join(logs, log_name),
+        prompt: prompt.clone(), model: config.model.clone(), dir: root.clone(),
+        completion_signal: config.completion_signal.clone(), log_path: std.path.join(root, log),
     })?
-    let commits = bloodkeep.git.commits_since(root, before)?
-    std.sys.Stdio.write_out(summary(outcome, commits, shown_log))?
-    if outcome.error.is_some() { 1 } else { 0 }
+    tally.iterations = current
+    tally.message = outcome.message.clone()
+    tally.logs.push(log)
+    add_new(mut tally.blocked, outcome.blocked)
+    match bloodkeep.git.has_changes(root)? {
+        .Some(changed) => if changed { std.sys.Stdio.eprintln("bloodkeep: warning: iteration $current left uncommitted changes") },
+        .None => std.sys.Stdio.eprintln("bloodkeep: warning: Git couldn't check for uncommitted changes after iteration $current"),
+    }
+    if outcome.error is .Some(error) { return .Some(.Failed { error: error.clone() }) }
+    if outcome.completed { .Some(.Completed) } else { .None }
+}
+
+/// Adds the `items` that aren't in `list` yet.
+priv fn add_new(mut list: Vec<str>, items: Vec<str>) {
+    for item in items {
+        if !list.contains(item) { list.push(item.clone()) }
+    }
 }
 
 /// Reads a file from `.bloodkeep/`, refusing if it isn't there or isn't text.
@@ -43,16 +108,18 @@ priv fn timestamp() -> str needs { std.sys.Clock } {
     digits[0..19].clone()
 }
 
-priv fn summary(outcome: bloodkeep.agent.Outcome, commits: Option<Vec<str>>, log: str) -> str {
-    let out = if outcome.error is .Some(error) { "\nFailed: $error\n" } else { "\nFinished\n" }
-    if outcome.message != "" { out.push("\n${outcome.message}\n") }
-    if commits is .Some(made) {
-        push_list(mut out, "Commits", made)
-    } else {
-        out.push("\nCommits: Git couldn't list them\n")
+priv fn summary(ending: Ending, limit: u64, tally: Tally) -> str {
+    let out = match ending {
+        .LimitReached => "\nFinished: reached the iteration limit\n",
+        .Completed => "\nFinished: the agent gave the completion signal\n",
+        .Failed { error } => "\nFailed: $error\n",
     }
-    if outcome.blocked.len() > 0 { push_list(mut out, "Blocked by auto mode", outcome.blocked) }
-    out.push("\nLog: $log\n")
+    out.push("\nIterations: ${tally.iterations} of $limit\n")
+    if tally.message != "" { out.push("\n${tally.message}\n") }
+    push_list(mut out, "Commits", tally.commits)
+    if tally.commits_missing { out.push("  Git couldn't list the commits of every iteration\n") }
+    if tally.blocked.len() > 0 { push_list(mut out, "Blocked by auto mode", tally.blocked) }
+    push_list(mut out, "Logs", tally.logs)
     out
 }
 
