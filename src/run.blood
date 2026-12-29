@@ -11,6 +11,8 @@ pub struct Flags {
     pub allow_default_branch: bool,
     /// Allows uncommitted changes.
     pub allow_dirty: bool,
+    /// Turns worktree mode on, whatever the config says.
+    pub worktree: bool,
 }
 
 /// Why a run ended.
@@ -47,35 +49,48 @@ pub fn start(flags: Flags) -> u8
     let config = bloodkeep.config.parse(read_required(dir, "config.toml")?)?
     let template = read_required(dir, "prompt.md")?
     if template.trim() == "" { fail bloodkeep.Refused { reason: ".bloodkeep/prompt.md is empty. Tell the agent what to do there." } }
-    let prompt = fill_prompt(root, template, flags.args)?
+    let run_id = "${timestamp()}-${std.sys.Process.pid()}"
+    let in_worktree = flags.worktree || config.worktree
+    let temporary_branch: Option<str> = if in_worktree { .Some(bloodkeep.worktree.branch_of(run_id)) } else { .None }
+    let prompt = fill_prompt(root, template, flags.args, temporary_branch)?
     let bash = if bloodkeep.prompt.has_commands(prompt) { bloodkeep.bash.find()? } else { "" }
     let limit = flags.iteration_limit ?? config.iteration_limit
     // Before the other checks, because another run's agent may be the one changing this checkout.
     let lock = bloodkeep.lock.take(root)?
     defer std.sys.Fs.close_quiet(move lock)
-    if !flags.allow_default_branch && !config.allow_default_branch { bloodkeep.guard.check_branch(root)? }
-    if !flags.allow_dirty { bloodkeep.guard.check_changes(root)? }
+    let allowed = flags.allow_default_branch || config.allow_default_branch
+    // In a worktree, the agent doesn't commit there. Merging is decided at the end.
+    if !allowed && !in_worktree { bloodkeep.guard.check_branch(root)? }
+    if !flags.allow_dirty { bloodkeep.guard.check_changes(root, in_worktree)? }
 
     std.sys.Fs.make_dir_all(std.path.join(dir, "logs"))?
     let tally = Tally { iterations: 0, message: "", commits: [], commits_missing: false, blocked: [], logs: [] }
     let ending: Ending = .LimitReached
-    let run_id = "${timestamp()}-${std.sys.Process.pid()}"
-    // Until here, a signal ends Bloodkeep at once, which is safe because no agent has started.
+    // Until here, a signal ends Bloodkeep at once, which is safe because nothing has started.
     let cancel = std.sys.Signals.open([.Int, .Term])?
     defer { std.sys.Signals.close(move cancel) ?? () }
-    while tally.iterations < limit {
-        let before = bloodkeep.git.head(root)?
+    // Where the agents work.
+    let work_dir = root.clone()
+    let tree: Option<bloodkeep.worktree.Worktree> = .None
+    if in_worktree {
+        std.sys.Stdio.write_out("Creating a worktree for the run\n")?
+        tree = bloodkeep.worktree.create(root, run_id, allowed, cancel)?
+        if tree is .Some(made) { work_dir = made.dir.clone() } else { ending = .Cancelled }
+    }
+    errdefer give_up(root, tree, cancel)
+    while !(ending is .Cancelled) && tally.iterations < limit {
+        let before = bloodkeep.git.head(work_dir)?
         if std.sys.Signals.try_recv(cancel)? is .Some(_) {
             ending = .Cancelled
             break
         }
         // Once an agent may have done some work, anything that goes wrong still leads to the summary.
-        let ended = iterate(root, prompt, bash, config, limit, run_id, cancel, mut tally) catch {
+        let ended = iterate(root, work_dir, prompt, bash, config, limit, run_id, cancel, mut tally) catch {
             bloodkeep.Refused { reason } if tally.iterations > 0 => .Some(Ending.Failed { error: reason }),
             std.sys.IoError { kind, path } => .Some(Ending.Failed { error: "$path: $kind" }),
             _ => ?,
         }
-        if bloodkeep.git.commits_since(root, before)? is .Some(made) {
+        if (bloodkeep.git.commits_since(work_dir, before) ?? .None) is .Some(made) {
             add_new(mut tally.commits, made)
         } else {
             tally.commits_missing = true
@@ -88,7 +103,14 @@ pub fn start(flags: Flags) -> u8
     // The user may also have cancelled since the last agent exited. A failure is still worth reporting.
     if !(ending is .Failed { .. }) && (std.sys.Signals.try_recv(cancel) ?? .None).is_some() { ending = .Cancelled }
     if ending is .Cancelled { bloodkeep.agent.Agent.stop_leftovers(run_id) }
-    std.sys.Stdio.write_out(summary(ending, limit, tally))?
+    let report: str = ""
+    if tree is .Some(made) {
+        let finish = bloodkeep.worktree.finish(root, made, ending is .LimitReached | .Completed, cancel)
+        if finish.cancelled { ending = .Cancelled }
+        if finish.error is .Some(error) && !(ending is .Failed { .. }) && !(ending is .Cancelled) { ending = .Failed { error: error.clone() } }
+        report = finish.report.clone()
+    }
+    std.sys.Stdio.write_out(summary(ending, limit, tally, report))?
     match ending {
         .LimitReached | .Completed => 0,
         .Failed { .. } => 1,
@@ -96,15 +118,25 @@ pub fn start(flags: Flags) -> u8
     }
 }
 
-/// Fills in the prompt's placeholders, from `args` and the branch that's checked out.
-priv fn fill_prompt(root: str, template: str, args: Map<str, str>) -> Vec<bloodkeep.prompt.Part>
+/// Cleans up after a run that ends without a summary, and says what's kept.
+priv fn give_up(root: str, tree: Option<bloodkeep.worktree.Worktree>, cancel: std.sys.SignalWatcher)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    if tree is .Some(made) {
+        let report = bloodkeep.worktree.finish(root, made, false, cancel).report
+        if report != "" { std.sys.Stdio.eprintln(report.trim()) }
+    }
+}
+
+/// Fills in the prompt's placeholders, from `args` and the branch that's checked out. `temporary_branch` is
+/// the temporary branch in worktree mode.
+priv fn fill_prompt(root: str, template: str, args: Map<str, str>, temporary_branch: Option<str>) -> Vec<bloodkeep.prompt.Part>
     needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, bloodkeep.Refused } {
     let values = args.clone()
-    // The agent works on the branch that the user started from, so they're the same.
-    if bloodkeep.git.current_branch(root)? is .Some(branch) {
-        values.insert(bloodkeep.prompt.SOURCE_BRANCH.clone(), branch.clone())
-        values.insert(bloodkeep.prompt.TARGET_BRANCH.clone(), branch.clone())
-    }
+    let current = bloodkeep.git.current_branch(root)?
+    if current is .Some(branch) { values.insert(bloodkeep.prompt.TARGET_BRANCH.clone(), branch.clone()) }
+    // Without a worktree, the agent works on the branch that the user started from, so they're the same.
+    let source = if temporary_branch.is_some() { temporary_branch.clone() } else { current.clone() }
+    if source is .Some(branch) { values.insert(bloodkeep.prompt.SOURCE_BRANCH.clone(), branch.clone()) }
     let filled = bloodkeep.prompt.fill(template, values)?
     for key in filled.unused {
         if args.contains(key) { std.sys.Stdio.eprintln("bloodkeep: warning: the prompt has no {{$key}}, so --arg $key does nothing") }
@@ -112,11 +144,11 @@ priv fn fill_prompt(root: str, template: str, args: Map<str, str>) -> Vec<bloodk
     filled.parts.clone()
 }
 
-/// Runs the prompt's commands, then the next iteration, and adds that to `tally`. Returns why the run has to end, or `.None` if it can go on.
-priv fn iterate(root: str, parts: Vec<bloodkeep.prompt.Part>, bash: str, config: bloodkeep.config.Config, limit: u64, run_id: str, cancel: std.sys.SignalWatcher, mut tally: Tally) -> Option<Ending>
+/// Runs the prompt's commands in `work_dir`, then the next iteration, and adds that to `tally`. Returns why the run has to end, or `.None` if it can go on.
+priv fn iterate(root: str, work_dir: str, parts: Vec<bloodkeep.prompt.Part>, bash: str, config: bloodkeep.config.Config, limit: u64, run_id: str, cancel: std.sys.SignalWatcher, mut tally: Tally) -> Option<Ending>
     needs { bloodkeep.agent.Agent, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, bloodkeep.Refused } {
-    let prompt = match bloodkeep.prompt.expand(parts, bash, root, cancel)? {
+    let prompt = match bloodkeep.prompt.expand(parts, bash, work_dir, cancel)? {
         .Ready(text) => text.clone(),
         .Failed(error) => return .Some(.Failed { error: error.clone() }),
         .Cancelled => return .Some(.Cancelled),
@@ -125,7 +157,7 @@ priv fn iterate(root: str, parts: Vec<bloodkeep.prompt.Part>, bash: str, config:
     let current = tally.iterations + 1
     std.sys.Stdio.write_out("Iteration $current of $limit: starting Claude Code. Its full output goes to $log\n")?
     let outcome = bloodkeep.agent.Agent.run(bloodkeep.agent.Iteration {
-        prompt: prompt.clone(), model: config.model.clone(), dir: root.clone(),
+        prompt: prompt.clone(), model: config.model.clone(), dir: work_dir.clone(),
         completion_signal: config.completion_signal.clone(),
         idle_timeout_seconds: config.idle_timeout_seconds, log_path: std.path.join(root, log), run_id: run_id.clone(),
     }, cancel)?
@@ -134,7 +166,7 @@ priv fn iterate(root: str, parts: Vec<bloodkeep.prompt.Part>, bash: str, config:
     tally.logs.push(log)
     add_new(mut tally.blocked, outcome.blocked)
     if outcome.warning is .Some(warning) { std.sys.Stdio.eprintln("bloodkeep: warning: $warning") }
-    match bloodkeep.git.changes(root)? {
+    match bloodkeep.git.changes(work_dir)? {
         .Some(changes) => if changes.len() > 0 { std.sys.Stdio.eprintln("bloodkeep: warning: iteration $current left uncommitted changes") },
         .None => std.sys.Stdio.eprintln("bloodkeep: warning: Git couldn't check for uncommitted changes after iteration $current"),
     }
@@ -168,7 +200,7 @@ priv fn timestamp() -> str needs { std.sys.Clock } {
     digits[0..19].clone()
 }
 
-priv fn summary(ending: Ending, limit: u64, tally: Tally) -> str {
+priv fn summary(ending: Ending, limit: u64, tally: Tally, report: str) -> str {
     let out = match ending {
         .LimitReached => "\nFinished: reached the iteration limit\n",
         .Completed => "\nFinished: the agent gave the completion signal\n",
@@ -181,6 +213,7 @@ priv fn summary(ending: Ending, limit: u64, tally: Tally) -> str {
     if tally.commits_missing { out.push("  Git couldn't list the commits of every iteration\n") }
     if tally.blocked.len() > 0 { push_list(mut out, "Blocked by auto mode", tally.blocked) }
     push_list(mut out, "Logs", tally.logs)
+    if report != "" { out.push("\n$report") }
     out
 }
 

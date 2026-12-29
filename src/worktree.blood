@@ -1,0 +1,211 @@
+/// Worktree mode: a run works on a temporary branch in a worktree of its own, which leaves the user's
+/// checkout free. Nothing is cleaned up that could lose work.
+namespace bloodkeep.worktree
+
+pub struct Worktree {
+    /// Its folder.
+    pub dir: str,
+    /// The temporary branch.
+    pub branch: str,
+    /// The commit that the run started from.
+    priv start: str,
+    /// The branch that the run was started on, or `.None` if HEAD was detached.
+    priv target: Option<str>,
+    /// Whether a successful run may merge there.
+    priv may_merge: bool,
+}
+
+/// What became of a worktree and its branch.
+pub struct Finish {
+    /// What the user should know, or "" if there's nothing.
+    pub report: str,
+    /// Why the merge failed, if it did.
+    pub error: Option<str>,
+    /// Whether the user cancelled just before the merge, so there was none.
+    pub cancelled: bool,
+}
+
+/// The temporary branch of a run.
+pub fn branch_of(run_id: str) -> str { "bloodkeep/$run_id" }
+
+/// Creates the worktree for a run, or returns `.None` if the user cancels that. If it doesn't work out,
+/// nothing is left behind. `allowed` is whether merging is fine even into the default branch or a detached HEAD.
+pub fn create(root: str, run_id: str, allowed: bool, cancel: std.sys.SignalWatcher) -> Option<Worktree>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, bloodkeep.Refused } {
+    let .Some(start) = bloodkeep.git.head(root)? else {
+        fail bloodkeep.Refused { reason: "a worktree has to start from a commit, and there isn't one yet." }
+    }
+    let target = bloodkeep.git.current_branch(root)?
+    let may_merge = allowed
+    if !allowed && target is .Some(branch) { may_merge = !bloodkeep.guard.is_default(root, branch)? }
+    let tree = Worktree { dir: std.path.join(root, ".bloodkeep/worktrees/$run_id"), branch: branch_of(run_id), start, target, may_merge }
+    errdefer undo(root, tree, cancel)
+    match bloodkeep.git.add_worktree(root, tree.dir, tree.branch, cancel)? {
+        .Done => .Some(tree.clone()),
+        .Failed(error) => fail bloodkeep.Refused { reason: "couldn't create a worktree for the run. Git said:\n$error" },
+        .Cancelled => {
+            undo(root, tree, cancel)
+            .None
+        },
+    }
+}
+
+/// Removes whatever there is of a worktree in which no agent has worked yet.
+priv fn undo(root: str, tree: Worktree, cancel: std.sys.SignalWatcher)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    if !delete_folder(tree.dir) { std.sys.Stdio.eprintln("bloodkeep: warning: couldn't delete ${tree.dir}") }
+    // Each of these may not have got as far as existing.
+    try {
+        let _ = bloodkeep.git.remove_worktree(root, tree.dir, true, cancel)?
+        let _ = bloodkeep.git.delete_branch(root, tree.branch, cancel)?
+        if bloodkeep.git.has_branch(root, tree.branch)? { std.sys.Stdio.eprintln("bloodkeep: warning: couldn't delete the branch ${tree.branch}") }
+    } catch {
+        std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("bloodkeep: warning: couldn't clean up the worktree. $path: $kind"),
+    }
+}
+
+/// How many times to try deleting a folder. On Windows, a program that has just ended can still be using it.
+priv const DELETE_ATTEMPTS: u64 = 30
+
+/// Deletes a folder with everything in it. Returns whether it's gone.
+priv fn delete_folder(dir: str) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    for _ in 0..DELETE_ATTEMPTS {
+        if (try std.sys.Fs.remove_tree(dir)).is_ok() { return true }
+        std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })
+    }
+    false
+}
+
+/// Merges the temporary branch back if the run `succeeded` and that's safe, then removes the worktree
+/// and the branch unless that would lose something.
+pub fn finish(root: str, tree: Worktree, succeeded: bool, cancel: std.sys.SignalWatcher) -> Finish
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } {
+    try {
+        merge_and_clean_up(root, tree, succeeded, cancel)?
+    } catch {
+        std.sys.IoError { kind, path } => Finish {
+            report: "The run's worktree and temporary branch may still be there:\n  ${tree.dir}\n  ${tree.branch}\nTo merge the branch:\n  git merge ${tree.branch}\n",
+            error: .Some("couldn't finish with the run's worktree. $path: $kind"),
+            cancelled: false,
+        },
+    }
+}
+
+priv fn merge_and_clean_up(root: str, tree: Worktree, succeeded: bool, cancel: std.sys.SignalWatcher) -> Finish
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    let report: str = ""
+    let error: Option<str> = .None
+    let cancelled = false
+    // Why the branch is kept, once that's certain.
+    let kept_because: Option<str> = .None
+    // What has the branch's commits without it.
+    let safe: Vec<str> = [tree.start.clone()]
+    let has_branch = bloodkeep.git.has_branch(root, tree.branch)?
+    let has_commits = has_branch && (bloodkeep.git.is_ahead(root, tree.ref_name(), safe)? ?? true)
+    if has_commits {
+        if !succeeded {
+            kept_because = .Some("the run didn't succeed")
+        } else if obstacle(root, tree)? is .Some(reason) {
+            kept_because = .Some(reason.clone())
+        } else if std.sys.Signals.try_recv(cancel)? is .Some(_) {
+            // The last chance, because nothing interrupts the merge.
+            cancelled = true
+            kept_because = .Some("the run was cancelled")
+        } else {
+            match bloodkeep.git.merge(root, tree.branch, cancel)? {
+                .Failed(problem) => {
+                    error = .Some("couldn't merge ${tree.branch} into ${tree.target_name()}, which is unchanged.\n$problem")
+                    kept_because = .Some("merging it failed")
+                },
+                .Done | .Cancelled => {
+                    report.push("Merged into ${tree.target_name()}\n")
+                    if tree.target is .Some(target) {
+                        safe.push("refs/heads/$target")
+                    } else {
+                        kept_because = .Some("no other branch has its commits")
+                    }
+                },
+            }
+        }
+    } else if succeeded {
+        report.push("Nothing to merge, because the temporary branch has no new commits\n")
+    }
+
+    let kept_worktree = remove(root, tree, cancel)?
+    if has_branch {
+        if kept_because is .None {
+            if bloodkeep.git.is_ahead(root, tree.ref_name(), safe)? != .Some(false) {
+                kept_because = .Some("it has commits that aren't merged")
+            } else if bloodkeep.git.delete_branch(root, tree.branch, cancel)? is .Failed(problem) {
+                kept_because = .Some(if kept_worktree.is_some() { "its worktree is kept too" } else { "Git couldn't delete it: $problem" })
+            }
+        }
+        if kept_because is .Some(reason) {
+            if report != "" { report.push("\n") }
+            report.push("Kept the temporary branch ${tree.branch}, because $reason.\n${how_to_merge(root, tree)?}")
+        }
+    }
+    if kept_worktree is .Some(reason) {
+        if report != "" { report.push("\n") }
+        report.push("Kept the worktree, because $reason. It's in:\n  ${tree.dir}\n")
+    }
+    Finish { report, error, cancelled }
+}
+
+priv fn Worktree.ref_name(tree: Worktree) -> str { "refs/heads/${tree.branch}" }
+
+/// Where the branch gets merged.
+priv fn Worktree.target_name(tree: Worktree) -> str {
+    if tree.target is .Some(target) { "`$target`" } else { "the detached HEAD" }
+}
+
+/// Why a successful run can't be merged, or `.None` if it can.
+priv fn obstacle(root: str, tree: Worktree) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let current = bloodkeep.git.current_branch(root)?
+    if tree.target is .Some(target) {
+        if !tree.may_merge { return .Some("`$target` is the default branch") }
+        if current != .Some(target.clone()) { return .Some("the checkout is no longer on `$target`") }
+    } else {
+        if !tree.may_merge { return .Some("the run started on a detached HEAD") }
+        if current.is_some() || bloodkeep.git.head(root)? != .Some(tree.start.clone()) {
+            return .Some("the checkout is no longer where the run started")
+        }
+    }
+    .None
+}
+
+/// The commands that merge the branch into the one that the run started on.
+priv fn how_to_merge(root: str, tree: Worktree) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let merge = "  git merge ${tree.branch}\n"
+    let .Some(target) = tree.target else { return "To merge it, switch to the branch that should have it, then:\n$merge" }
+    let is_there = bloodkeep.git.current_branch(root)? == .Some(target.clone())
+    let switch = if is_there { "" } else { "  git switch ${bloodkeep.text.shell_word(target)}\n" }
+    "To merge it:\n$switch$merge"
+}
+
+/// Removes the worktree, unless it has something that isn't anywhere else. Returns why it's still there,
+/// or `.None` if it's gone.
+priv fn remove(root: str, tree: Worktree, cancel: std.sys.SignalWatcher) -> Option<str>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(tree.dir)? {
+        // Without its link to the repo, Git would answer for the user's checkout instead.
+        if !std.sys.Fs.exists(std.path.join(tree.dir, ".git"))? { return .Some("it's no longer connected to the repo") }
+        let .Some(changes) = bloodkeep.git.changes(tree.dir)? else { return .Some("Git couldn't check it for uncommitted changes") }
+        if changes.len() > 0 { return .Some("it has uncommitted changes") }
+        if bloodkeep.git.is_ahead(tree.dir, "HEAD", [tree.start.clone(), "--branches"])? != .Some(false) {
+            return .Some("it has commits that aren't on any branch")
+        }
+        // Removing the worktree also removes the only trace of these.
+        let .Some(commits) = bloodkeep.git.left_behind(tree.dir)? else { return .Some("Git couldn't check it for commits that aren't on any branch") }
+        for commit in commits {
+            if bloodkeep.git.is_ahead(tree.dir, commit, [tree.start.clone(), "--branches"])? != .Some(false) {
+                return .Some("it has commits that aren't on any branch, up to ${commit[0..10]}")
+            }
+        }
+    }
+    let .Failed(problem) = bloodkeep.git.remove_worktree(root, tree.dir, false, cancel)? else { return .None }
+    if !std.sys.Fs.exists(tree.dir)? { return .None }
+    // Once Git has begun to delete the folder, it also forgets about it. What's left has been checked above.
+    if std.sys.Fs.exists(std.path.join(tree.dir, ".git"))? { return .Some("Git couldn't remove it: $problem") }
+    if delete_folder(tree.dir) { .None } else { .Some("another program is using it. Nothing in it is needed, so you can delete it") }
+}

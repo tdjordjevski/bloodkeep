@@ -9,30 +9,35 @@ pub fn check_branch(root: str) needs { std.sys.Process } fails { std.sys.IoError
             reason: "HEAD is detached, so the agent's commits wouldn't be on any branch.\nSwitch to a branch, or $allow.",
         }
     }
-    // Without regard to case: where file names ignore it, `git checkout MAIN` ends up on `main` but calls it `MAIN`.
-    let name = std.text.lower(branch)
-    let is_default = if bloodkeep.git.origin_default(root)? is .Some(default) {
-        name == std.text.lower(default)
-    } else {
-        name == "main" || name == "master"
-    }
-    if is_default {
+    if is_default(root, branch)? {
         fail bloodkeep.Refused {
             reason: "`$branch` is the default branch, and the agent would commit to it.\nSwitch to another branch, or $allow.",
         }
     }
 }
 
+/// Whether `branch` is the default branch, or could be if `origin/HEAD` doesn't say.
+pub fn is_default(root: str, branch: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    // Without regard to case: where file names ignore it, `git checkout MAIN` ends up on `main` but calls it `MAIN`.
+    let name = std.text.lower(branch)
+    if bloodkeep.git.origin_default(root)? is .Some(default) {
+        name == std.text.lower(default)
+    } else {
+        name == "main" || name == "master"
+    }
+}
+
 /// How many changes a refusal lists.
 priv const MAX_LISTED: u64 = 10
 
-/// Refuses uncommitted changes.
-pub fn check_changes(root: str) needs { std.sys.Process } fails { std.sys.IoError, bloodkeep.Refused } {
+/// Refuses uncommitted changes. The agent would find them in this checkout, but not in a new worktree.
+pub fn check_changes(root: str, in_worktree: bool) needs { std.sys.Process } fails { std.sys.IoError, bloodkeep.Refused } {
     let .Some(changes) = bloodkeep.git.changes(root)? else {
         fail bloodkeep.Refused { reason: "Git couldn't check for uncommitted changes. To run without this check, use --allow-dirty." }
     }
     if changes.len() == 0 { return }
-    let reason = "there are uncommitted changes, which the agent might commit with its own work:\n"
+    let problem = if in_worktree { "wouldn't be in the agent's worktree" } else { "the agent might commit with its own work" }
+    let reason = "there are uncommitted changes, which $problem:\n"
     for i in 0..std.num.min(changes.len(), MAX_LISTED) { reason.push("  ${bloodkeep.text.one_line(changes[i], 120)}\n") }
     if changes.len() > MAX_LISTED { reason.push("  and ${changes.len() - MAX_LISTED} more\n") }
     reason.push("Commit or stash them first, or allow them with --allow-dirty.")

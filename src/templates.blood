@@ -16,9 +16,14 @@ pub fn config() -> str {
     # `bloodkeep run --iteration-limit N` overrides this.
     # iteration_limit = 1
 
-    # Whether a run may start on the default branch or a detached HEAD, where the agent would commit.
+    # Whether a run may start on the default branch or a detached HEAD, where the agent would commit,
+    # or be merged there in worktree mode.
     # `bloodkeep run --allow-default-branch` allows it for one run.
     # allow_default_branch = false
+
+    # Whether a run works on a temporary branch in a worktree of its own, so that you can keep using your
+    # checkout. A successful run on a feature branch is merged back. `bloodkeep run --worktree` does it for one run.
+    # worktree = false
 
     # How many seconds the agent may go without printing anything before it's stopped and the run fails.
     # idle_timeout_seconds = ${bloodkeep.config.DEFAULT_IDLE_TIMEOUT}

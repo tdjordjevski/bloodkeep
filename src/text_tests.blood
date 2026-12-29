@@ -1,0 +1,9 @@
+namespace bloodkeep.text
+
+test "a word for a shell command is quoted only if it needs that" {
+    assert shell_word("feature/add-one_2.0") == "feature/add-one_2.0"
+    assert shell_word("fix/#1") == "'fix/#1'"
+    assert shell_word("it's") == "'it'\\''s'"
+    assert shell_word("a$$b;c") == "'a$$b;c'"
+    assert shell_word("") == "''"
+}

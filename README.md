@@ -18,9 +18,10 @@ This creates `.bloodkeep/` at the top of the repo, with a config file, a starter
 bloodkeep run                        # one iteration, unless the config sets another limit
 bloodkeep run --iteration-limit 10   # up to 10
 bloodkeep run --arg ISSUE=42         # fills in {{ISSUE}} in the prompt
+bloodkeep run --worktree             # works in a worktree, so you can keep using your checkout
 ```
 
-A run is made up of iterations. Each one starts a fresh [Claude Code](https://code.claude.com/docs) in your current checkout, with `.bloodkeep/prompt.md` as its prompt, to complete one task. You need `claude` on your PATH and logged in. Bloodkeep [fills in the prompt](#write-the-prompt) first.
+A run is made up of iterations. Each one starts a fresh [Claude Code](https://code.claude.com/docs) in your current checkout, or in [a worktree](#work-in-a-worktree), with `.bloodkeep/prompt.md` as its prompt, to complete one task. You need `claude` on your PATH and logged in. Bloodkeep [fills in the prompt](#write-the-prompt) first.
 
 > [!WARNING]
 > **Auto mode is not a sandbox.** Claude Code runs with `--permission-mode auto`, where it judges for itself which actions are safe. It works directly on your machine with your access, so a bad decision could change files outside the repo or expose credentials.
@@ -39,9 +40,9 @@ Work on issue #{{ISSUE}} on the branch {{SOURCE_BRANCH}}.
 
 **Placeholders.** `--arg KEY=value` fills in `{{KEY}}`, also written `{{ KEY }}`. Repeat `--arg` for each key. A key is made of letters, digits and underscores, and doesn't start with a digit. If a placeholder has no value, the run doesn't start. If no placeholder uses a value, you get a warning.
 
-`{{SOURCE_BRANCH}}` and `{{TARGET_BRANCH}}` are filled in for you, and `--arg` can't change them. Both are the branch you start the run on. On a detached HEAD they have no value.
+`{{SOURCE_BRANCH}}` and `{{TARGET_BRANCH}}` are filled in for you, and `--arg` can't change them. Both are the branch you start the run on, except that `{{SOURCE_BRANCH}}` is the temporary branch in [worktree mode](#work-in-a-worktree). On a detached HEAD, the branch you started on has no value.
 
-**Command expressions.** `` !`command` `` is replaced by what the command prints, without the spaces and line breaks at its end. Commands run in Bash at the top of the repo, one after another, before every iteration, so each agent sees fresh output. They get no input. On Windows, Bloodkeep uses the Bash that comes with Git.
+**Command expressions.** `` !`command` `` is replaced by what the command prints, without the spaces and line breaks at its end. Commands run in Bash at the top of the repo, or of the worktree in worktree mode, one after another, before every iteration, so each agent sees fresh output. They get no input. On Windows, Bloodkeep uses the Bash that comes with Git.
 
 - **If a command fails**, the run ends with exit code 1 before that iteration's agent starts, and shows the command and its error output. To carry on regardless, end the command with `|| true`.
 - **There's no time limit.** Ctrl-C stops a command that hangs.
@@ -68,13 +69,42 @@ A run refuses to start if it isn't safe to. It says why and exits with code 2, w
 
 | Refused | To override it |
 |---|---|
-| You're on the default branch, or HEAD is detached | `--allow-default-branch`, or `allow_default_branch = true` in the config |
+| You're on the default branch, or HEAD is detached. [Worktree mode](#work-in-a-worktree) can start there. | `--allow-default-branch`, or `allow_default_branch = true` in the config |
 | There are uncommitted changes, including new files that aren't ignored | `--allow-dirty` |
 | Another run is using the same checkout | No override. Wait for it to end, or stop it. The message gives its process ID. |
 
 - **The default branch** is the one your local `origin/HEAD` names. If that isn't set, both `main` and `master` count as default branches. Upper and lower case count as the same. This never uses the network, so if the default branch has changed on the remote, update your copy with `git remote set-head origin --auto`.
-- **Uncommitted changes** never include Bloodkeep's own logs and lock, even if the logs aren't ignored.
+- **Uncommitted changes** never include Bloodkeep's own logs, worktrees and lock, even if they aren't ignored. In worktree mode they're refused too, because the agent works from your last commit and wouldn't see them.
 - **The lock** is `bloodkeep.lock` in the checkout's Git directory. The operating system releases it when a run ends, even after a crash, so you never need to delete it. Other checkouts of the repo, such as Git worktrees, have their own. If a run crashes, its agent may still be working, and the lock doesn't protect against that.
+
+### Work in a worktree
+
+With `--worktree`, or `worktree = true` in the config, the whole run happens on a temporary branch in a [Git worktree](https://git-scm.com/docs/git-worktree) of its own, so you can keep working in your checkout. The worktree is in `.bloodkeep/worktrees/`, and its branch is named `bloodkeep/` and the time. It starts from your last commit and has only the files that Git tracks, so ignored ones such as `.env` are missing. The config, the prompt file and the logs are still those in your checkout.
+
+**A successful run is merged back** into the branch you started on, then the temporary branch and the worktree are removed. The merge happens in your checkout, and your uncommitted changes there stay as they are. Once it has begun, Ctrl-C doesn't stop it.
+
+**The temporary branch is kept**, and nothing is merged, if:
+
+- the run failed or you cancelled it, and the branch has commits
+- you started on the default branch or a detached HEAD. `--allow-default-branch` or `allow_default_branch = true` allows merging there. On a detached HEAD, the branch is kept even then, because no other branch has the commits.
+- your checkout is no longer on the branch you started on
+- the merge fails, because of a conflict or because it would overwrite files in your checkout that aren't committed, even ignored ones. The merge is undone, your branch stays as it was and the run exits with code 1.
+
+Only the temporary branch is merged. If the agent commits to another branch, that stays as it is.
+
+**The worktree is kept** if it has uncommitted changes, or if the agent left commits there that aren't on any branch. Ignored files don't count, and are deleted with it. A temporary branch that a kept worktree is using is kept too, even if it's merged.
+
+#### What to do with a kept branch
+
+The summary names the branch and gives the exact commands to merge it. For example:
+
+```sh
+git switch my-feature                              # only if you're not there already
+git merge bloodkeep/20261229-142530-123-4567       # resolve any conflicts, then commit
+git branch -d bloodkeep/20261229-142530-123-4567   # once it's merged
+```
+
+To see what's on it first, use `git log -p HEAD..bloodkeep/…`. To throw it away instead, use `git branch -D`. If its worktree was kept too, commit or discard the changes there, then remove it with `git worktree remove PATH` before you delete the branch.
 
 ### When a run ends
 
@@ -94,7 +124,7 @@ An iteration ends when Claude Code exits. If the agent leaves a background comma
 
 Press Ctrl-C at any time. Bloodkeep stops the agent and everything it started, prints the summary and exits with code 130. On macOS, Claude Code gets up to 5 seconds to clean up first, and `kill` with the process ID does the same as Ctrl-C.
 
-However a run ends, its commits and uncommitted changes are kept. If there are uncommitted changes, commit or stash them before the next run, or use `--allow-dirty`.
+However a run ends, its commits and uncommitted changes are kept. In worktree mode, [the summary says where](#work-in-a-worktree). Otherwise, if there are uncommitted changes, commit or stash them before the next run, or use `--allow-dirty`.
 
 Two things can keep running on macOS:
 
@@ -110,7 +140,8 @@ Settings are in `.bloodkeep/config.toml`. A run won't start if one is unknown or
 | `sandbox` | Required | Where the agent runs. Only `"none"` is supported: directly on your machine. |
 | `model` | Claude Code's default | The model to use, such as `"opus"` |
 | `iteration_limit` | `1` | The most iterations in one run. `--iteration-limit N` overrides it. |
-| `allow_default_branch` | `false` | Whether a run may start on the default branch or a detached HEAD. `--allow-default-branch` allows it for one run. |
+| `allow_default_branch` | `false` | Whether a run may start on the default branch or a detached HEAD, or be merged there in worktree mode. `--allow-default-branch` allows it for one run. |
+| `worktree` | `false` | Whether a run works [in a worktree](#work-in-a-worktree). `--worktree` does it for one run. |
 | `idle_timeout_seconds` | `600` | How long the agent may go without output before it's stopped and the run fails |
 | `completion_signal` | `"<promise>COMPLETE</promise>"` | The text the agent gives to say no tasks are left |
 
@@ -119,7 +150,7 @@ Settings are in `.bloodkeep/config.toml`. A run won't start if one is unknown or
 | Code | Meaning |
 |---|---|
 | 0 | The run reached the iteration limit or got the completion signal |
-| 1 | An agent failed or went silent, a command in the prompt failed, or something else went wrong |
+| 1 | An agent failed or went silent, a command in the prompt failed, the work couldn't be merged back, or something else went wrong |
 | 2 | Nothing was started, because the command, the settings, the prompt's placeholders or the setup isn't right, or it wasn't safe to start |
 | 130 | You cancelled the run |
 
