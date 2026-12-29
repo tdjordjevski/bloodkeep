@@ -180,14 +180,16 @@ Settings are in `.bloodkeep/config.toml`. A run won't start if one is unknown or
 
 ## Build
 
-On macOS 15 or later (arm64) you need Clang 16 or later, which comes with the Xcode Command Line Tools, and [Blood](https://blood-lang.org) 0.0.25. With [mise](https://mise.jdx.dev) [activated in your shell](https://mise.jdx.dev/getting-started.html), `mise install` gets the right version of Blood.
+You need [Blood](https://blood-lang.org) 0.0.25. With [mise](https://mise.jdx.dev) [activated in your shell](https://mise.jdx.dev/getting-started.html), which is Git Bash on Windows, `mise install` gets the right version.
+
+On macOS 15 or later (arm64) you also need Clang 16 or later, which comes with the Xcode Command Line Tools.
 
 ```sh
 mise install
 blood build -o out/bloodkeep
 ```
 
-On Windows 10 or 11 (x86-64) you need Git, Blood 0.0.25, Clang 16 or later, `lld-link`, and the Visual Studio C++ tools with a Windows SDK. `mise install` gets Blood there too. If Visual Studio's own Clang is installed, it includes `lld-link`, but its folder isn't on your PATH by default. For Visual Studio 2026 Community, in Git Bash:
+On Windows 10 or 11 (x86-64, with a processor that has AVX2) you also need Git, Clang 16 or later, `lld-link`, and the Visual Studio C++ tools with a Windows SDK. If Visual Studio's own Clang is installed, it includes `lld-link`, but its folder isn't on your PATH by default. For Visual Studio 2026 Community, in Git Bash:
 
 ```sh
 export PATH="/c/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin:$PATH"
@@ -197,11 +199,11 @@ blood build -o out/bloodkeep.exe
 
 ## Test
 
-The commands are the same on macOS and Windows. On Windows, run them in the Git Bash window you built in.
+The commands are the same on macOS and Windows. On Windows, run them in the Git Bash window you built in, or set PATH there again first.
 
 ```sh
 blood test                                  # logic tests, written in Blood
-go test -C tests/acceptance -count=1        # acceptance tests, written in Go, against out/bloodkeep (.exe on Windows)
+go test -C tests/acceptance -count=1        # acceptance tests, written in Go, against out/bloodkeep
 ```
 
 The acceptance tests run a built executable in temporary repos, so build first or you'll test an old one. They need Go 1.27, which `mise install` also gets. Bloodkeep itself doesn't. They take a little over a minute, because one test waits for a fixed time limit and the others run alongside it.
