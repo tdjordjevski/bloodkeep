@@ -9,6 +9,46 @@ isolate_git() {
   export GIT_CEILING_DIRECTORIES
 }
 
+on_windows() {
+  case $(uname -s) in MINGW* | MSYS*) ;; *) return 1 ;; esac
+}
+
+# Takes every folder with a `claude` in it off PATH, so that no test can start the real one.
+hide_real_claude() {
+  local dir kept= IFS=:
+  set -f
+  for dir in $PATH; do
+    # An empty entry means the current folder.
+    [ -n "$dir" ] || continue
+    if [ -e "$dir/claude" ] || [ -e "$dir/claude.exe" ] || [ -e "$dir/claude.com" ]; then continue; fi
+    kept=$kept${kept:+:}$dir
+  done
+  set +f
+  PATH=$kept
+  hash -r
+  if command -v claude >/dev/null; then
+    echo "the tests could start the real Claude Code: $(command -v claude)" >&2
+    return 1
+  fi
+  if ! command -v git >/dev/null; then
+    echo "can't find \`git\` outside the folders that contain \`claude\`" >&2
+    return 1
+  fi
+}
+
+# On Windows, builds the program that stands in for `claude.exe`, in folder $1. $2 is the folder of these tests.
+build_fake_agent() {
+  on_windows || return 0
+  FAKE_CLAUDE=$1/claude-launcher.exe
+  if ! (cd "$2/fake_agent" && blood build -o "$(cygpath -m "$FAKE_CLAUDE")") >"$1/build.log" 2>&1; then
+    cat "$1/build.log" >&2
+    echo "can't build the fake agent" >&2
+    return 1
+  fi
+  FAKE_AGENT_BASH=$(cygpath -m "$BASH")
+  export FAKE_AGENT_BASH
+}
+
 # What a successful agent prints last.
 success='{"type":"result","subtype":"success","is_error":false,"result":"All done.","permission_denials":[]}'
 
@@ -29,11 +69,14 @@ new_repo() {
 # Puts a fake `claude` first on PATH, which runs the Bash script given as input. Before that, it
 # saves its arguments in $test_dir/agent/args, a line each, and its folder in $test_dir/agent/cwd,
 # and adds a line to $test_dir/agent/starts.
-# The script gets the prompt as its input. It's a Bash script itself, so this doesn't work on Windows yet.
+# The script gets the prompt as its input. On Windows, a small program called `claude.exe` starts it.
 fake_agent() {
   mkdir -p "$test_dir/agent" "$test_dir/bin"
+  local script=$test_dir/bin/claude
+  # Git Bash can take `claude` to mean `claude.exe`, so the script needs a name of its own there.
+  if on_windows; then script=$(mktemp "$test_dir/bin/script.XXXXXX"); fi
   # A new file, because an agent that's still running may be reading the old one.
-  rm -f "$test_dir/bin/claude"
+  rm -f "$script"
   {
     echo '#!/usr/bin/env bash'
     printf 'agent=%q\n' "$test_dir/agent"
@@ -41,9 +84,20 @@ fake_agent() {
     echo 'pwd -P >"$agent/cwd"'
     echo 'echo started >>"$agent/starts"'
     cat
-  } >"$test_dir/bin/claude"
-  chmod +x "$test_dir/bin/claude"
+  } >"$script"
+  chmod +x "$script"
+  if on_windows; then
+    FAKE_AGENT_SCRIPT=$(cygpath -m "$script")
+    export FAKE_AGENT_SCRIPT
+    # It's the same program every time, and can't be replaced while an agent is running.
+    [ -e "$test_dir/bin/claude.exe" ] || cp "$FAKE_CLAUDE" "$test_dir/bin/claude.exe"
+  fi
   PATH="$test_dir/bin:$PATH"
+}
+
+# The process ID that the system, and so Bloodkeep, uses for Bash's process $1. Git Bash has its own.
+system_pid() {
+  if on_windows; then cat "/proc/$1/winpid"; else echo "$1"; fi
 }
 
 # A repo that's ready for `bloodkeep run`, on the branch `work` with "Do the work" as its prompt.

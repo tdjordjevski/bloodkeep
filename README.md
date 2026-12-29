@@ -81,6 +81,13 @@ mise install
 blood build -o out/bloodkeep
 ```
 
+On Windows 10 or 11 (x86-64) you need Blood 0.0.25, Clang 16 or later, `lld-link`, and the Visual Studio C++ tools with a Windows SDK. If Visual Studio's own Clang is installed, it includes `lld-link`, but its folder isn't on your PATH by default. For Visual Studio 2026 Community, in Git Bash:
+
+```sh
+export PATH="/c/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin:$PATH"
+blood build -o out/bloodkeep.exe
+```
+
 ## Test
 
 ```sh
@@ -89,6 +96,8 @@ tests/acceptance.sh out/bloodkeep      # acceptance tests, against a built execu
 ```
 
 The acceptance tests are Bash scripts that run the executable in temporary repos. They accept any executable, so build first or you'll test an old one. Add part of a test's name to run only matching tests, such as `tests/acceptance.sh out/bloodkeep subdirectory`. New tests are functions named `test_*` in `tests/acceptance/*_test.sh`.
+
+The tests use a fake `claude`, and take the real one off PATH so they can't start it. On Windows, run them in Git Bash with `out/bloodkeep.exe`. They build the fake with Blood first, so they need the same tools as the build.
 
 Before committing, also run `blood check` and `blood lint`.
 

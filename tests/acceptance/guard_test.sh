@@ -215,6 +215,8 @@ test_guard_refuses_a_second_run_and_identifies_the_first() {
   new_project repo
   mkdir sub
   start_waiting_run
+  local pid
+  pid=$(system_pid "$first")
   # An agent may clean up like this, which mustn't release the lock.
   git clean -qfdx
   mkdir -p sub
@@ -223,10 +225,10 @@ test_guard_refuses_a_second_run_and_identifies_the_first() {
   cd sub
   bloodkeep run --allow-dirty --allow-default-branch
   expect_code 2
-  expect_contains "$err" "process $first,"
+  expect_contains "$err" "process $pid,"
   bloodkeep run
   expect_code 2
-  expect_contains "$err" "process $first,"
+  expect_contains "$err" "process $pid,"
   expect_starts 1
   touch "$test_dir/agent/go"
   wait "$first" || fail "the first run failed: $(cat "$test_dir/first")"
@@ -241,8 +243,8 @@ test_guard_ignores_the_lock_of_a_crashed_run() {
   start_waiting_run
   kill -9 "$first"
   wait "$first" 2>/dev/null || true
-  # Even its agent, which is still running, doesn't hold the lock.
-  kill -0 "$(cat "$test_dir/agent/pid")" || fail "the agent should have outlived the run"
+  # Even its agent, which is still running, doesn't hold the lock. On Windows, the agent ends with the run.
+  on_windows || kill -0 "$(cat "$test_dir/agent/pid")" || fail "the agent should have outlived the run"
   expect_file .git/bloodkeep.lock
   fake_agent <<<"echo '$success'"
   bloodkeep run

@@ -18,7 +18,7 @@ What to build is in the spec (issue #1) and its tickets. For the language itself
 2. **Start each agent in its own process group**, and stop the group on cancel. On Windows, Blood uses a Job Object for this.
 3. **Read stderr as well as stdout**, or a noisy agent can fill the pipe and stall. `read_stdout_within` drains both.
 4. **Clean up on every path**, including when creating a worktree fails partway.
-5. **On Windows, Blood starts only `.exe` and `.com` files.** It refuses `.cmd`, so an npm install of Claude Code won't start directly. A fake agent must be an `.exe` too.
+5. **On Windows, Blood starts only `.exe` and `.com` files.** It refuses `.cmd`, so an npm install of Claude Code won't start directly. A fake agent must be an `.exe` too, or Blood skips it and starts the real `claude.exe` from later in PATH. `tests/acceptance/fake_agent/` is one.
 6. **On Windows, find Bash through Git.** Plain `bash` can start WSL. `git --exec-path` leads to the Git folder that holds `bin\bash.exe`.
 
 `spikes/windows/` has working examples of all of these except recovering from a failed worktree, plus a fake agent and a launcher for it. It passed on Windows 10 (issue #2).
