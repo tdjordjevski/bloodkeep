@@ -5,7 +5,7 @@ namespace bloodkeep
 pub struct Refused { pub reason: str }
 
 /// Bloodkeep runs a coding agent unattended against a Git repo.
-@derive(Copy, cli.Command)
+@derive(cli.Command)
 @cli.Command(name: "bloodkeep")
 pub enum Command {
     /// Set up .bloodkeep/ in this repo
@@ -14,6 +14,8 @@ pub enum Command {
     Run {
         @cli.Command(help: "The most iterations to run, instead of the config's iteration_limit", value_name: "N")
         iteration_limit: Option<u64>,
+        @cli.Command(help: "Fill in {{KEY}} in the prompt. Repeat it for each key", value_name: "KEY=value")
+        arg: Vec<str>,
         @cli.Command(help: "Run even on the default branch or a detached HEAD")
         allow_default_branch: bool,
         @cli.Command(help: "Run even with uncommitted changes")
@@ -27,9 +29,10 @@ priv fn dispatch(command: Command) -> u8
     fails { std.sys.IoError, Refused } {
     match command {
         .Init => { bloodkeep.init.create()?; 0 },
-        .Run { iteration_limit, allow_default_branch, allow_dirty } => {
+        .Run { iteration_limit, arg, allow_default_branch, allow_dirty } => {
             if iteration_limit == .Some(0) { fail Refused { reason: "--iteration-limit must be 1 or more" } }
-            bloodkeep.run.start(bloodkeep.run.Flags { iteration_limit, allow_default_branch, allow_dirty })?
+            let args = bloodkeep.prompt.read_args(arg)?
+            bloodkeep.run.start(bloodkeep.run.Flags { iteration_limit, args, allow_default_branch, allow_dirty })?
         },
     }
 }

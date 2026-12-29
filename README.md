@@ -17,14 +17,50 @@ This creates `.bloodkeep/` at the top of the repo, with a config file, a starter
 ```sh
 bloodkeep run                        # one iteration, unless the config sets another limit
 bloodkeep run --iteration-limit 10   # up to 10
+bloodkeep run --arg ISSUE=42         # fills in {{ISSUE}} in the prompt
 ```
 
-A run is made up of iterations. Each one starts a fresh [Claude Code](https://code.claude.com/docs) in your current checkout, with `.bloodkeep/prompt.md` as its prompt, to complete one task. You need `claude` on your PATH and logged in. The prompt is sent exactly as written, so the `` !`command` `` lines in the starter prompt aren't filled in yet.
+A run is made up of iterations. Each one starts a fresh [Claude Code](https://code.claude.com/docs) in your current checkout, with `.bloodkeep/prompt.md` as its prompt, to complete one task. You need `claude` on your PATH and logged in. Bloodkeep [fills in the prompt](#write-the-prompt) first.
 
 > [!WARNING]
 > **Auto mode is not a sandbox.** Claude Code runs with `--permission-mode auto`, where it judges for itself which actions are safe. It works directly on your machine with your access, so a bad decision could change files outside the repo or expose credentials.
 
 While the agent works, you see its messages and actions, a line each. Its full output is saved in `.bloodkeep/logs/`, one file per iteration. The run ends with a summary: why it ended, the number of iterations, the last agent's closing message, the commits made, any actions that auto mode blocked, and the logs.
+
+### Write the prompt
+
+`.bloodkeep/prompt.md` can take values from the command line and include the output of commands:
+
+```markdown
+Work on issue #{{ISSUE}} on the branch {{SOURCE_BRANCH}}.
+
+!`gh issue view {{ISSUE}} --comments`
+```
+
+**Placeholders.** `--arg KEY=value` fills in `{{KEY}}`, also written `{{ KEY }}`. Repeat `--arg` for each key. A key is made of letters, digits and underscores, and doesn't start with a digit. If a placeholder has no value, the run doesn't start. If no placeholder uses a value, you get a warning.
+
+`{{SOURCE_BRANCH}}` and `{{TARGET_BRANCH}}` are filled in for you, and `--arg` can't change them. Both are the branch you start the run on. On a detached HEAD they have no value.
+
+**Command expressions.** `` !`command` `` is replaced by what the command prints, without the spaces and line breaks at its end. Commands run in Bash at the top of the repo, one after another, before every iteration, so each agent sees fresh output. They get no input. On Windows, Bloodkeep uses the Bash that comes with Git.
+
+- **If a command fails**, the run ends with exit code 1 before that iteration's agent starts, and shows the command and its error output. To carry on regardless, end the command with `|| true`.
+- **There's no time limit.** Ctrl-C stops a command that hangs.
+- **To switch a command off**, put it in an HTML comment: `` <!-- !`command` --> ``. It reaches the agent as written.
+
+**Values in commands** are quoted for you, so spaces, quotes and shell characters in them can't change the command. Outside quotes, `{{KEY}}` becomes one word. Inside `"…"` or `'…'`, the value is escaped to fit. A few places can't be quoted safely, such as here-documents, `$((…))`, `${…}` and `name[…]`, and there the run is refused. If that happens, put the value in a variable first, such as `key={{KEY}}`, and use that. Command syntax in a value is never run, in commands or elsewhere.
+
+> [!WARNING]
+> Quoting can't protect a command that runs its arguments as code, such as `eval`, `bash -c "… {{KEY}}"` or `[[ {{KEY}} -eq 1 ]]`. Nor can it if you put the value in a variable and use that in arithmetic. Don't use values you don't trust there.
+
+#### Move a Sandcastle prompt over
+
+The syntax is [Sandcastle's](https://github.com/mattpocock/sandcastle/blob/main/docs/guide/prompts.md), so most prompts work as they are. Copy yours to `.bloodkeep/prompt.md`, then check these:
+
+- **Values** come from `--arg KEY=value` instead of `promptArgs`.
+- **Placeholders that `sandcastle init` fills in**, such as `{{LIST_TASKS_COMMAND}}`, have to be replaced by hand if they're still there.
+- **Commands run on your machine**, not in a sandbox, in Bash. They run one after another instead of all at once, and without Sandcastle's 30-second limit.
+- **Values in commands are always quoted**, even plain ones such as `5`. So `{1..{{N}}}` doesn't expand. Use `seq {{N}}` instead.
+- **The completion signal** is the same by default.
 
 ### Before a run starts
 
@@ -44,7 +80,7 @@ A run refuses to start if it isn't safe to. It says why and exits with code 2, w
 
 - **The iteration limit is reached.** It's 1 by default. Set `iteration_limit` in the config, or `--iteration-limit` for one run, which wins over the config.
 - **The agent gives the completion signal**, which means no tasks are left. The run ends once that iteration finishes. The signal is `<promise>COMPLETE</promise>` by default, and `completion_signal` changes it. Your prompt has to tell the agent when to give it, as the starter prompt does. It counts anywhere in the agent's own messages, but not in the prompt, tool calls, tool output or a subagent's messages.
-- **The agent fails.** The run ends at once, without a retry.
+- **The agent fails**, or a command in the prompt does. The run ends at once, without a retry.
 - **The agent goes silent.** After 10 minutes without any output, it's stopped and the run fails. `idle_timeout_seconds` changes the time, and any output restarts it. A slow command doesn't count as silence, because Claude Code reports about every 30 seconds while one runs. Keep the timeout well above that.
 - **You press Ctrl-C.** See [Stop a run](#stop-a-run).
 
@@ -83,8 +119,8 @@ Settings are in `.bloodkeep/config.toml`. A run won't start if one is unknown or
 | Code | Meaning |
 |---|---|
 | 0 | The run reached the iteration limit or got the completion signal |
-| 1 | An agent failed or went silent, or something else went wrong |
-| 2 | Nothing was started, because the command, the settings or the setup isn't right, or it wasn't safe to start |
+| 1 | An agent failed or went silent, a command in the prompt failed, or something else went wrong |
+| 2 | Nothing was started, because the command, the settings, the prompt's placeholders or the setup isn't right, or it wasn't safe to start |
 | 130 | You cancelled the run |
 
 `bloodkeep --help` lists the commands and flags.

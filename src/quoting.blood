@@ -1,0 +1,200 @@
+/// Quotes values for the place they take in a Bash command, so that they can't change what it does.
+///
+/// This reads a command only as closely as that takes. Where a value can't be quoted, or it isn't
+/// certain how Bash would read the place, there's no answer rather than a guess.
+namespace bloodkeep.quoting
+
+/// What a place in a command is inside of.
+@derive(Copy, Eq)
+priv enum Context {
+    /// No quotes, at the top or in `(…)` or `$(…)`.
+    Bare,
+    Parens,
+    /// `"…"`
+    Double,
+    /// `'…'`
+    Single,
+    /// `$'…'`
+    Escapes,
+    /// `${…}`
+    Braces,
+    /// `((…))`, where Bash evaluates even quoted text as arithmetic.
+    Math,
+    /// `name[…]`, which it may evaluate too.
+    Brackets,
+    Comment,
+}
+
+/// How far a command has been read.
+pub struct Quoting {
+    /// From the outermost to the innermost.
+    priv contexts: Vec<Context>,
+    /// The last byte, if it affects how the next one is read. Otherwise, a letter.
+    priv previous: u8,
+    /// Whether it ended in a backslash, which would apply to what comes next.
+    priv escaping: bool,
+    /// Whether there was something that this can't follow, such as a here-document.
+    priv lost: bool,
+}
+
+/// The start of a command.
+pub fn start() -> Quoting { Quoting { contexts: [.Bare], previous: '\n', escaping: false, lost: false } }
+
+/// Reads the next part of the command, up to a placeholder.
+pub fn read(mut quoting: Quoting, text: str) {
+    let at: u64 = 0
+    while at < text.len() {
+        let c = text.byte(at)
+        let next: u8 = if at + 1 < text.len() { text.byte(at + 1) } else { 0 }
+        let before = quoting.previous
+        let context = innermost(quoting)
+        quoting.previous = c
+        at += 1
+        if c == '\\' && context != .Single && context != .Comment {
+            if at == text.len() { quoting.escaping = true }
+            // An escaped line break is as good as nothing.
+            quoting.previous = if next == '\n' { before } else { 'a' }
+            at += 1
+            continue
+        }
+        match context {
+            .Single | .Escapes => if c == '\'' { leave(mut quoting) },
+            .Comment => if c == '\n' { leave(mut quoting) },
+            .Double => {
+                if c == '"' {
+                    leave(mut quoting)
+                } else if c == '$' {
+                    at += read_dollar(mut quoting, next)
+                }
+            },
+            .Braces => {
+                if c == '}' {
+                    leave(mut quoting)
+                } else if before == '{' && (c == '|' || is_space(c)) {
+                    // Bash 5.3 runs commands in here.
+                    quoting.lost = true
+                } else if c == '\'' || c == '"' || (c == '$' && (next == '(' || next == '{')) {
+                    // How quotes work in here depends on what's around it.
+                    quoting.lost = true
+                }
+            },
+            .Bare | .Parens | .Math | .Brackets => {
+                if c == '\'' {
+                    quoting.contexts.push(.Single)
+                } else if c == '"' {
+                    quoting.contexts.push(.Double)
+                } else if c == '$' && next == '\'' {
+                    // Bash 3.2 misreads these in parentheses.
+                    if context != .Bare { quoting.lost = true }
+                    quoting.contexts.push(.Escapes)
+                    at += 1
+                } else if c == '$' {
+                    at += read_dollar(mut quoting, next)
+                } else if c == '(' {
+                    quoting.contexts.push(if before == '(' || context == .Math { .Math } else { .Parens })
+                } else if c == ')' {
+                    if context == .Parens || context == .Math { leave(mut quoting) }
+                } else if c == '#' && starts_word(before) {
+                    // In parentheses, Bash 3.2 takes a quote in a comment for a real one.
+                    if context != .Bare { quoting.lost = true }
+                    quoting.contexts.push(.Comment)
+                } else if c == '[' && opens_brackets(before, next) {
+                    quoting.contexts.push(.Brackets)
+                } else if c == ']' {
+                    if context == .Brackets { leave(mut quoting) }
+                } else if c == '<' && next == '<' {
+                    if text[at..].starts_with("<<") {
+                        at += 2
+                    } else {
+                        quoting.lost = true
+                    }
+                } else if c == 'c' && context != .Bare && starts_word(before) && text[at..].starts_with("ase") {
+                    // The `)` of a `case` pattern would look like the end of the parentheses.
+                    quoting.lost = true
+                }
+            },
+        }
+    }
+}
+
+/// Reads what follows a `$`, and returns how many more bytes that took.
+priv fn read_dollar(mut quoting: Quoting, next: u8) -> u64 {
+    if next == '(' {
+        quoting.contexts.push(.Parens)
+        quoting.previous = '('
+        1
+    } else if next == '{' {
+        quoting.contexts.push(.Braces)
+        quoting.previous = '{'
+        1
+    } else if next == '[' {
+        // An old way to write `$((…))`.
+        quoting.lost = true
+        1
+    } else if next == '$' {
+        quoting.previous = 'a'
+        1
+    } else {
+        0
+    }
+}
+
+/// `value` as it has to be written at the place that has been reached, or `.None` if that isn't possible.
+pub fn quote(mut quoting: Quoting, value: str) -> Option<str> {
+    let context = innermost(quoting)
+    let after_dollar = quoting.previous == '$' && context != .Single
+    if quoting.lost || quoting.escaping || after_dollar { return .None }
+    quoting.previous = 'a'
+    let nested = false
+    for i in 0..quoting.contexts.len() - 1 {
+        match quoting.contexts[i] {
+            .Double => nested = true,
+            // Even in quotes, or as the output of a command.
+            .Math | .Brackets => return .None,
+            _ => {},
+        }
+    }
+    match context {
+        .Bare | .Parens => {
+            let inner = close_and_reopen(value)
+            .Some("'${if nested { keep_braces(inner, "'") } else { inner }}'")
+        },
+        .Single => {
+            let inner = close_and_reopen(value)
+            .Some(if nested { keep_braces(inner, "'") } else { inner })
+        },
+        .Double => {
+            let inner = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("$$", "\\$$").replace("`", "\\`")
+            .Some(if nested { keep_braces(inner, "\"") } else { inner })
+        },
+        .Escapes | .Braces | .Math | .Brackets | .Comment => .None,
+    }
+}
+
+/// `text`, which goes in quotes that are inside of `"$(…)"`, with nothing left in it that takes part in
+/// `{a,b}` or `{1..3}`. Bash 3.2, which comes with macOS, expands those there despite the quotes, but
+/// not if they're escaped outside of them.
+priv fn keep_braces(text: str, quote: str) -> str {
+    let out = text.clone()
+    for special in ["{", "}", ","] { out = out.replace(special, "$quote\\$special$quote") }
+    out.replace("..", ".$quote\\.$quote")
+}
+
+/// `value` for inside single quotes, which nothing can escape: each of its own ends them and starts new ones.
+priv fn close_and_reopen(value: str) -> str { value.replace("'", "'\\''") }
+
+priv fn innermost(quoting: Quoting) -> Context { quoting.contexts[quoting.contexts.len() - 1] }
+
+priv fn leave(mut quoting: Quoting) { quoting.contexts.truncate(quoting.contexts.len() - 1) }
+
+/// Whether a `[` could be for a subscript or a set of characters, not a test. `before` and `next` are around it.
+priv fn opens_brackets(before: u8, next: u8) -> bool {
+    if starts_word(before) { next != '[' && !is_space(next) } else { before != '[' }
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' }
+
+/// Whether a word could start after `c`.
+priv fn starts_word(c: u8) -> bool {
+    is_space(c) || c == ';' || c == '&' || c == '|' || c == '(' || c == ')' || c == '<' || c == '>'
+}

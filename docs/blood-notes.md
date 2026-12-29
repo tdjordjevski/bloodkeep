@@ -22,7 +22,9 @@ What to build is in the spec (issue #1) and its tickets. For the language itself
 6. **On Windows, find Bash through Git.** Plain `bash` can start WSL. `git --exec-path` leads to the Git folder that holds `bin\bash.exe`.
 7. **On Windows, Git Bash's `kill -INT` isn't Ctrl-C.** It can interrupt the agent before Bloodkeep, and Git Bash then reports 130 whatever the exit code was. The Go acceptance tests press the real thing from a small helper process (`tests/acceptance/system_windows_test.go`).
 
-`spikes/windows/` has working examples of all of these except recovering from a failed worktree, plus a fake agent and a launcher for it. It passed on Windows 10 (issue #2).
+8. **Give Bash a script through its input, not as an argument.** Windows programs and Git Bash read quotes in arguments differently. `src/bash.blood` has a fixed argument that reads the script and runs it with `eval`, which also leaves the script's own commands without input.
+
+`spikes/windows/` has working examples of 1 to 7 except recovering from a failed worktree, plus a fake agent and a launcher for it. It passed on Windows 10 (issue #2).
 
 Claude Code's `stream-json` output reports how it finished in a `result` event. Its `permission_denials` list holds the actions auto mode blocked.
 

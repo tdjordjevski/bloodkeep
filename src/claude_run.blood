@@ -138,7 +138,7 @@ priv fn follow(mut child: std.sys.IoChild, iteration: bloodkeep.agent.Iteration,
     let silent_ns: u64 = 0
     let last = std.sys.Clock.now()
     loop {
-        if sending { sending = send_some(mut child, mut unsent)? }
+        if sending { sending = bloodkeep.pipes.send_some(mut child, mut unsent)? }
         // Checked before reading, so what the agent printed just before exiting is still read.
         let exit = child.try_wait()?
         let read = read_lines(mut child, log, mut seen)?
@@ -168,21 +168,6 @@ priv fn follow(mut child: std.sys.IoChild, iteration: bloodkeep.agent.Iteration,
     }
 }
 
-/// Sends what the agent's input has room for. Returns whether there's more to send.
-priv fn send_some(mut child: std.sys.IoChild, mut unsent: std.bytes.Bytes) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
-    while !unsent.is_empty() {
-        let sent = child.write_some(unsent.view_of()) catch {
-            std.sys.IoError { kind, .. } if kind == .WouldBlock => return true,
-            // The agent stopped reading, which is its choice.
-            std.sys.IoError { kind, .. } if kind == .BrokenPipe => break,
-            _ => ?,
-        }
-        unsent.consume(sent)
-    }
-    child.close_stdin()
-    false
-}
-
 /// What one wait for output brought.
 priv struct Read {
     /// Complete lines from the agent's standard output.
@@ -196,7 +181,7 @@ priv fn read_lines(mut child: std.sys.IoChild, log: std.os.Fd, mut seen: Seen) -
     needs { std.sys.Fs } fails { std.sys.IoError } {
     let chunk = std.bytes.Bytes.new()
     if seen.out_open {
-        if read_out(mut child, mut chunk)? is .Some(n) { seen.out_open = n > 0 }
+        if bloodkeep.pipes.read_out(mut child, mut chunk, WAIT_NS)? is .Some(n) { seen.out_open = n > 0 }
     } else {
         let _ = child.wait_within(WAIT_NS)?
     }
@@ -207,23 +192,10 @@ priv fn read_lines(mut child: std.sys.IoChild, log: std.os.Fd, mut seen: Seen) -
     Read { lines, quiet }
 }
 
-/// Reads some output: how many bytes, 0 once it's closed, or `.None` if nothing came in time.
-priv fn read_out(mut child: std.sys.IoChild, mut into: std.bytes.Bytes) -> Option<u64> fails { std.sys.IoError } {
-    try {
-        .Some(child.read_stdout_within(mut into, WAIT_NS)?)
-    } catch {
-        std.sys.IoError { kind, .. } if kind == .TimedOut => .None,
-        _ => ?,
-    }
-}
-
-/// Logs the error output that has arrived, and returns whether there was any. It's read even if nobody needs it, or the agent would stall.
+/// Logs the error output that has arrived, and returns whether there was any.
 priv fn drain_errors(mut child: std.sys.IoChild, log: std.os.Fd, mut seen: Seen) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let chunk = std.bytes.Bytes.new()
-    let _ = child.read_stderr_within(mut chunk, 0) catch {
-        std.sys.IoError { kind, .. } if kind == .TimedOut => 0,
-        _ => ?,
-    }
+    bloodkeep.pipes.read_errors(mut child, mut chunk)?
     if chunk.is_empty() { return false }
     seen.error_tail.push(std.sys.decode_utf8_lossy(chunk.view_of().to_vec()))
     if seen.error_tail.len() > ERROR_TAIL {
