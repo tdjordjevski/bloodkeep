@@ -14,7 +14,7 @@ Checked against Blood v0.0.25. Blood changes quickly, so recheck anything you de
 ## Blood
 
 - **The skill barely covers `spawn_io`.** Use `blood show --docs std.sys.spawn_io std.sys.IoChild`, or read `std/sys/process/capture.blood` and `std/sys/process/io_tests.blood` in the [Blood repo](https://github.com/anomalyco/blood).
-- **Tests can't fake `spawn_io`.** It works only with the real process layer, which is why agent runs are behind our own `Agent` service.
+- **Tests can't fake `spawn_io`.** It works only with the real process layer, which is why agent runs are behind our own `Agent` service. We've asked for a way to fake it in [anomalyco/blood#11585](https://github.com/anomalyco/blood/issues/11585).
 - **`try` wraps only one kind of failure in a `Result`.** For a call with several, use `let x: Option<T> = try ...` or catch them.
 - **`std.rt.*` isn't available to user code.** Use `std.sys.Clock` for time and sleeping.
 - **`std.sys.Fs.symlink` fails on Windows**, and `copy_file` fails if the source is a link.
