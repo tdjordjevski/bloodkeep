@@ -1,0 +1,40 @@
+/// The checks that a checkout is safe to start a run in.
+namespace bloodkeep.guard
+
+/// Refuses the default branch and a detached HEAD.
+pub fn check_branch(root: str) needs { std.sys.Process } fails { std.sys.IoError, bloodkeep.Refused } {
+    let allow = "allow it with --allow-default-branch, or with `allow_default_branch = true` in .bloodkeep/config.toml"
+    let .Some(branch) = bloodkeep.git.current_branch(root)? else {
+        fail bloodkeep.Refused {
+            reason: "HEAD is detached, so the agent's commits wouldn't be on any branch.\nSwitch to a branch, or $allow.",
+        }
+    }
+    // Without regard to case: where file names ignore it, `git checkout MAIN` ends up on `main` but calls it `MAIN`.
+    let name = std.text.lower(branch)
+    let is_default = if bloodkeep.git.origin_default(root)? is .Some(default) {
+        name == std.text.lower(default)
+    } else {
+        name == "main" || name == "master"
+    }
+    if is_default {
+        fail bloodkeep.Refused {
+            reason: "`$branch` is the default branch, and the agent would commit to it.\nSwitch to another branch, or $allow.",
+        }
+    }
+}
+
+/// How many changes a refusal lists.
+priv const MAX_LISTED: u64 = 10
+
+/// Refuses uncommitted changes.
+pub fn check_changes(root: str) needs { std.sys.Process } fails { std.sys.IoError, bloodkeep.Refused } {
+    let .Some(changes) = bloodkeep.git.changes(root)? else {
+        fail bloodkeep.Refused { reason: "Git couldn't check for uncommitted changes. To run without this check, use --allow-dirty." }
+    }
+    if changes.len() == 0 { return }
+    let reason = "there are uncommitted changes, which the agent might commit with its own work:\n"
+    for i in 0..std.num.min(changes.len(), MAX_LISTED) { reason.push("  ${bloodkeep.text.one_line(changes[i], 120)}\n") }
+    if changes.len() > MAX_LISTED { reason.push("  and ${changes.len() - MAX_LISTED} more\n") }
+    reason.push("Commit or stash them first, or allow them with --allow-dirty.")
+    fail bloodkeep.Refused { reason }
+}

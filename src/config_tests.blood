@@ -73,3 +73,15 @@ test "every problem is reported at once" {
 test "broken TOML is refused with its line" {
     assert refusal("sandbox = \"none\"\nmodel = ").contains("line 2")
 }
+
+test "the default branch is off limits unless the config allows it" {
+    assert !parse("sandbox = \"none\"")?.allow_default_branch
+    assert !parse("sandbox = \"none\"\nallow_default_branch = false")?.allow_default_branch
+    assert parse("sandbox = \"none\"\nallow_default_branch = true")?.allow_default_branch
+}
+
+test "allowing the default branch takes true or false" {
+    for value in ["1", "\"true\"", "\"\""] {
+        assert refusal("sandbox = \"none\"\nallow_default_branch = $value").contains("`allow_default_branch` must be")
+    }
+}

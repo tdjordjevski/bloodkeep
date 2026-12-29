@@ -18,10 +18,36 @@ pub fn root() -> str needs { std.sys.Process } fails { std.sys.IoError, bloodkee
     }
 }
 
+/// The Git directory of this checkout alone, which isn't shared with the repo's other worktrees.
+pub fn own_dir(root: str) -> str needs { std.sys.Process } fails { std.sys.IoError, bloodkeep.Refused } {
+    let .Some(dir) = output(root, ["rev-parse", "--absolute-git-dir"])? else {
+        fail bloodkeep.Refused { reason: "Git couldn't say where it keeps this checkout's data." }
+    }
+    dir.trim()
+}
+
 /// The current commit, or `.None` if there are no commits yet.
 pub fn head(root: str) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
     let found = output(root, ["rev-parse", "--verify", "--quiet", "HEAD"])?
     if found is .Some(commit) { .Some(commit.trim()) } else { .None }
+}
+
+/// The branch that's checked out, even if it has no commits yet, or `.None` if HEAD is detached.
+pub fn current_branch(root: str) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    ref_target(root, "HEAD", "refs/heads/")?
+}
+
+/// The default branch, according to the local `origin/HEAD`. `.None` if that isn't set.
+pub fn origin_default(root: str) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    ref_target(root, "refs/remotes/origin/HEAD", "refs/remotes/origin/")?
+}
+
+/// What follows `prefix` in the ref that the symbolic ref `name` points to, or `.None` if there's no
+/// such ref. This only reads the local repo.
+priv fn ref_target(root: str, name: str, prefix: str) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let .Some(found) = output(root, ["symbolic-ref", "--quiet", name.clone()])? else { return .None }
+    let target = found.trim()
+    if target.starts_with(prefix) { .Some(target[prefix.len()..].clone()) } else { .None }
 }
 
 /// The commits added since `before`, oldest first, each as its short hash and subject.
@@ -33,11 +59,15 @@ pub fn commits_since(root: str, before: Option<str>) -> Option<Vec<str>> needs {
     if listed is .Some(text) { .Some(text.lines()) } else { .None }
 }
 
-/// Whether the checkout has uncommitted changes, including new files that aren't ignored.
-/// `.None` if Git can't tell.
-pub fn has_changes(root: str) -> Option<bool> needs { std.sys.Process } fails { std.sys.IoError } {
-    let status = output(root, ["status", "--porcelain", "--untracked-files=normal"])?
-    if status is .Some(text) { .Some(text != "") } else { .None }
+/// The uncommitted changes, as `git status` lists them, including new files that aren't ignored.
+/// Bloodkeep's own logs never count, even if they aren't ignored. `.None` if Git can't tell.
+pub fn changes(root: str) -> Option<Vec<str>> needs { std.sys.Process } fails { std.sys.IoError } {
+    let status = output(root, [
+        // Listing every new file, not just its folder, lets Git leave out Bloodkeep's own.
+        "status", "--porcelain", "--untracked-files=all", "--",
+        ".", ":(exclude).bloodkeep/logs",
+    ])?
+    if status is .Some(text) { .Some(text.lines()) } else { .None }
 }
 
 /// What `git` prints when run in `root`, or `.None` if it reports an error.

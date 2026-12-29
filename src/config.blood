@@ -10,6 +10,8 @@ pub struct Config {
     pub iteration_limit: u64,
     /// The text an agent gives to say no tasks are left.
     pub completion_signal: str,
+    /// Whether a run may start on the default branch or a detached HEAD.
+    pub allow_default_branch: bool,
 }
 
 /// Reads settings from TOML, refusing with every problem found.
@@ -20,6 +22,7 @@ pub fn parse(text: str) -> Config fails { bloodkeep.Refused } {
     let model: Option<str> = .None
     let iteration_limit: u64 = 1
     let completion_signal = DEFAULT_COMPLETION_SIGNAL.clone()
+    let allow_default_branch = false
     let has_sandbox = false
     let problems: Vec<str> = []
     if doc is .Table(entries) {
@@ -51,6 +54,13 @@ pub fn parse(text: str) -> Config fails { bloodkeep.Refused } {
                         problems.push("`completion_signal` must be some text in quotes")
                     }
                 },
+                "allow_default_branch" => {
+                    if doc.get_bool("allow_default_branch") is .Some(allowed) {
+                        allow_default_branch = allowed
+                    } else {
+                        problems.push("`allow_default_branch` must be true or false, without quotes")
+                    }
+                },
                 other => problems.push("unknown setting `$other`"),
             }
         }
@@ -59,5 +69,5 @@ pub fn parse(text: str) -> Config fails { bloodkeep.Refused } {
     if problems.len() > 0 {
         fail bloodkeep.Refused { reason: "problems in .bloodkeep/config.toml:\n  ${std.text.join(problems, "\n  ")}" }
     }
-    Config { model, iteration_limit, completion_signal }
+    Config { model, iteration_limit, completion_signal, allow_default_branch }
 }

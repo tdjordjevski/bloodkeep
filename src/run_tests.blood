@@ -21,7 +21,7 @@ priv fn write_project() needs { std.sys.Fs } fails { std.sys.IoError } {
 test "a successful agent gives exit code 0 and its message and blocked actions" {
     provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, Succeeds } {
         write_project()?
-        assert start(.None)? == 0
+        assert start(Flags { iteration_limit: .None, allow_default_branch: true, allow_dirty: false })? == 0
         let shown = std.sys.Stdio.Capture.stdout_text()?
         assert shown.contains("All done.")
         assert shown.contains("Blocked by auto mode:\n  Bash: git push")
@@ -31,7 +31,7 @@ test "a successful agent gives exit code 0 and its message and blocked actions" 
 test "a failed agent gives exit code 1 and the reason" {
     provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, Fails } {
         write_project()?
-        assert start(.None)? == 1
+        assert start(Flags { iteration_limit: .None, allow_default_branch: true, allow_dirty: false })? == 1
         assert std.sys.Stdio.Capture.stdout_text()?.contains("Failed: it broke")
     }
 }
