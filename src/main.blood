@@ -16,10 +16,12 @@ pub enum Command {
         iteration_limit: Option<u64>,
         @cli.Command(help: "Fill in {{KEY}} in the prompt. Repeat it for each key", value_name: "KEY=value")
         arg: Vec<str>,
-        @cli.Command(help: "Run even on the default branch or a detached HEAD")
+        @cli.Command(help: "Run even on the default branch or a detached HEAD, or merge there with --worktree")
         allow_default_branch: bool,
         @cli.Command(help: "Run even with uncommitted changes")
         allow_dirty: bool,
+        @cli.Command(help: "Work on a temporary branch in a new worktree, then merge it back")
+        worktree: bool,
     },
 }
 
@@ -29,10 +31,10 @@ priv fn dispatch(command: Command) -> u8
     fails { std.sys.IoError, Refused } {
     match command {
         .Init => { bloodkeep.init.create()?; 0 },
-        .Run { iteration_limit, arg, allow_default_branch, allow_dirty } => {
+        .Run { iteration_limit, arg, allow_default_branch, allow_dirty, worktree } => {
             if iteration_limit == .Some(0) { fail Refused { reason: "--iteration-limit must be 1 or more" } }
             let args = bloodkeep.prompt.read_args(arg)?
-            bloodkeep.run.start(bloodkeep.run.Flags { iteration_limit, args, allow_default_branch, allow_dirty })?
+            bloodkeep.run.start(bloodkeep.run.Flags { iteration_limit, args, allow_default_branch, allow_dirty, worktree })?
         },
     }
 }

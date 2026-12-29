@@ -30,3 +30,13 @@ pub fn one_line(s: str, limit: u64) -> str {
     }
     out
 }
+
+/// `s` as one word of a shell command, in quotes only if it needs them.
+pub fn shell_word(s: str) -> str {
+    let plain = !s.is_empty()
+    for c: u32 in s.chars() {
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c >= 128
+        if !letter && c != '/' && c != '-' && c != '_' && c != '.' && c != '+' { plain = false }
+    }
+    if plain { s.clone() } else { "'${s.replace("'", "'\\''")}'" }
+}

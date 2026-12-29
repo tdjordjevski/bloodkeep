@@ -23,6 +23,9 @@ What to build is in the spec (issue #1) and its tickets. For the language itself
 7. **On Windows, Git Bash's `kill -INT` isn't Ctrl-C.** It can interrupt the agent before Bloodkeep, and Git Bash then reports 130 whatever the exit code was. The Go acceptance tests press the real thing from a small helper process (`tests/acceptance/system_windows_test.go`).
 
 8. **Give Bash a script through its input, not as an argument.** Windows programs and Git Bash read quotes in arguments differently. `src/bash.blood` has a fixed argument that reads the script and runs it with `eval`, which also leaves the script's own commands without input.
+9. **Give Git a process group of its own while it changes something.** Otherwise Ctrl-C interrupts it halfway, for example during a merge. `src/command.blood` does this with `spawn_io`, which also shields the command on Windows. `Process.run` doesn't, so use it only for commands that can safely run again.
+10. **`git merge` replaces ignored files without asking**, and with `merge.autoStash` it can leave uncommitted changes in conflict but still exit with 0. So check for the first and turn off the second.
+11. **`git worktree add` can fail and still leave its branch or folder behind**, for example when a filter or the `post-checkout` hook fails. `git worktree remove` can delete its own record but not the folder, if a program on Windows still has it open.
 
 `spikes/windows/` has working examples of 1 to 7 except recovering from a failed worktree, plus a fake agent and a launcher for it. It passed on Windows 10 (issue #2).
 
@@ -42,7 +45,7 @@ From stopping real runs with Claude Code on macOS (issue #8):
 
 ## APIs that worked
 
-- `std.sys.Process.run(cmd)` for `git` and other short commands
+- `std.sys.Process.run(cmd)` for short commands that only read, such as `git status`
 - `std.sys.spawn_io` with `own_group: true` for agents, then `read_stdout_within`, `try_wait`, `abort`, `close_exit`
 - `std.sys.Signals.open([.Int, .Term])`, polled with `try_recv`, closed with `defer`
 - `std.json.decode<T>` with `@derive(std.Json)`

@@ -31,3 +31,11 @@ _Avoid_: Prompt argument, variable, template argument
 **Command expression**:
 A command written in the prompt as `` !`command` ``, whose output takes its place at the start of every iteration.
 _Avoid_: Shell expression, shell block
+
+**Worktree mode**:
+A way to run in which the agent works in a separate Git worktree, so the user's checkout stays free.
+_Avoid_: Isolation, sandbox
+
+**Temporary branch**:
+The branch that worktree mode creates for one run, to be merged into the branch the run started on.
+_Avoid_: Work branch, run branch

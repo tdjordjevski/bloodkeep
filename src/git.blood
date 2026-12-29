@@ -1,4 +1,4 @@
-/// Questions about the Git repo, answered by the `git` command.
+/// Questions about the Git repo and changes to it, by way of the `git` command.
 namespace bloodkeep.git
 
 /// The top folder of the checkout that contains the current directory.
@@ -68,14 +68,167 @@ pub fn commits_since(root: str, before: Option<str>) -> Option<Vec<str>> needs {
 }
 
 /// The uncommitted changes, as `git status` lists them, including new files that aren't ignored.
-/// Bloodkeep's own logs never count, even if they aren't ignored. `.None` if Git can't tell.
+/// Bloodkeep's own logs and worktrees never count, even if they aren't ignored. `.None` if Git can't tell.
 pub fn changes(root: str) -> Option<Vec<str>> needs { std.sys.Process } fails { std.sys.IoError } {
     let status = output(root, [
         // Listing every new file, not just its folder, lets Git leave out Bloodkeep's own.
         "status", "--porcelain", "--untracked-files=all", "--",
-        ".", ":(exclude).bloodkeep/logs",
+        ".", ":(exclude).bloodkeep/logs", ":(exclude).bloodkeep/worktrees",
     ])?
     if status is .Some(text) { .Some(text.lines()) } else { .None }
+}
+
+pub fn has_branch(root: str, branch: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    output(root, ["rev-parse", "--verify", "--quiet", "refs/heads/$branch"])?.is_some()
+}
+
+/// Whether `tip` has commits that none of `others` has. `.None` if Git can't tell.
+/// Each of `others` is a commit, or an option such as `--branches`.
+pub fn is_ahead(root: str, tip: str, others: Vec<str>) -> Option<bool> needs { std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = ["rev-list", "--max-count=1", tip.clone(), "--not"]
+    for other in others { args.push(other.clone()) }
+    args.push("--")
+    if output(root, args)? is .Some(found) { .Some(found.trim() != "") } else { .None }
+}
+
+/// The commits that were left on no branch when something else was checked out in `dir`. Only commits
+/// that were left like that count, not those that were replaced, such as by amending them.
+pub fn left_behind(dir: str) -> Option<Vec<str>> needs { std.sys.Process } fails { std.sys.IoError } {
+    let .Some(moves) = output(dir, ["log", "--walk-reflogs", "--format=%gs", "HEAD", "--"])? else { return .None }
+    let commits: Vec<str> = []
+    for line in moves.lines() {
+        // On a branch, this has the branch's name instead of a commit.
+        if !line.starts_with(LEFT) { continue }
+        let rest = line[LEFT.len()..].clone()
+        let from = rest[0..rest.find(" ") ?? rest.len()].clone()
+        if is_commit_id(from) && !commits.contains(from) { commits.push(from) }
+    }
+    .Some(commits)
+}
+
+/// How Git's log of what was checked out describes leaving something.
+priv const LEFT: str = "checkout: moving from "
+
+priv fn is_commit_id(s: str) -> bool {
+    // SHA-1 or SHA-256.
+    if s.len() != 40 && s.len() != 64 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+/// The files at `root` that aren't in Git and that merging `branch` would replace. `.None` if Git can't tell.
+/// Git protects such files itself, but not if they're ignored.
+priv fn in_the_way(root: str, branch: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let tip = "refs/heads/$branch"
+    // What the branch has changed, and what of that isn't in the current commit.
+    let changed = output(root, ["diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", "HEAD...$tip", "--"])?
+    let missing = output(root, ["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD", tip, "--"])?
+    if changed is .None || missing is .None { return .None }
+    let candidates: Set<str> = Set.new()
+    for path in (changed ?? "").split("\0") { let _ = candidates.insert(path.clone()) }
+    let found: Vec<str> = []
+    for path in (missing ?? "").split("\0") {
+        if path == "" || !candidates.contains(path) { continue }
+        if obstruction(root, path)? is .Some(there) && !found.contains(there) && !is_tracked(root, there)? { found.push(there.clone()) }
+    }
+    .Some(found)
+}
+
+/// What stands where the file `path` should go: something at that place, or a file where it needs a folder.
+priv fn obstruction(root: str, path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at: u64 = 0
+    while (try path.find_from("/", at)).ok() is .Some(slash) {
+        let folder = path[0..slash].clone()
+        if !std.sys.Fs.exists(std.path.join(root, folder))? { return .None }
+        if std.sys.Fs.stat(std.path.join(root, folder))?.kind != .Dir { return .Some(folder) }
+        at = slash + 1
+    }
+    if std.sys.Fs.exists(std.path.join(root, path))? { .Some(path.clone()) } else { .None }
+}
+
+/// Whether Git has `path`, or anything in it.
+priv fn is_tracked(root: str, path: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    (output(root, ["ls-files", "-z", "--", ":(literal)$path"])? ?? "") != ""
+}
+
+/// How a command that changes something ended.
+pub enum Change {
+    Done,
+    /// Git's own explanation.
+    Failed { error: str },
+    Cancelled,
+}
+
+/// Creates `branch` at the current commit and checks it out in a new worktree at `dir`. Unless that's
+/// `.Done`, parts of it can be left behind.
+pub fn add_worktree(root: str, dir: str, branch: str, cancel: std.sys.SignalWatcher) -> Change
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    change(root, ["worktree", "add", "--quiet", "-b", branch.clone(), dir.clone()], cancel, .Stop)?
+}
+
+/// Removes the worktree at `dir`, or just Git's record of it if the folder is gone. Git refuses if there
+/// are uncommitted changes, unless this is `forced`.
+pub fn remove_worktree(root: str, dir: str, forced: bool, cancel: std.sys.SignalWatcher) -> Change
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    let args: Vec<str> = ["worktree", "remove"]
+    // Twice, because Git locks a worktree while creating it.
+    if forced { args.push("--force"); args.push("--force") }
+    args.push(dir.clone())
+    change(root, args, cancel, .Finish)?
+}
+
+/// Deletes `branch`, even if it isn't merged. Git refuses if a worktree is using it.
+pub fn delete_branch(root: str, branch: str, cancel: std.sys.SignalWatcher) -> Change
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    change(root, ["branch", "--quiet", "-D", branch.clone()], cancel, .Finish)?
+}
+
+/// Merges `branch` into what's checked out at `root`. If that fails, it's undone. Files that aren't
+/// committed are never replaced.
+pub fn merge(root: str, branch: str, cancel: std.sys.SignalWatcher) -> Change
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    let .Some(files) = in_the_way(root, branch)? else { return .Failed("Git couldn't compare them.") }
+    if files.len() > 0 {
+        return .Failed("It would replace these, which aren't in Git. Move them away first:\n  ${std.text.join(files, "\n  ")}")
+    }
+    // The user may be in the middle of a merge of their own, which isn't ours to undo.
+    let busy = is_merging(root)?
+    // The options are Git's defaults, in case the user's settings say otherwise. A stash could leave
+    // the user's unfinished work in conflict.
+    let merged = change(root, ["merge", "--no-edit", "--commit", "--no-squash", "--no-autostash", branch.clone()], cancel, .Finish)?
+    let .Failed(error) = merged else { return .Done }
+    if busy || !is_merging(root)? { return .Failed(error.clone()) }
+    let conflicts = output(root, ["diff", "--name-only", "--diff-filter=U"])? ?? ""
+    let reason = if conflicts.trim() == "" { error.clone() } else {
+        "These files have conflicts:\n  ${std.text.join(conflicts.trim().lines(), "\n  ")}"
+    }
+    if change(root, ["merge", "--abort"], cancel, .Finish)? is .Failed(problem) {
+        reason.push("\nThe merge is still in progress, because Git couldn't undo it:\n$problem\nUndo it with `git merge --abort`.")
+    }
+    .Failed(reason)
+}
+
+priv fn is_merging(root: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    output(root, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])?.is_some()
+}
+
+/// Runs a `git` command that changes something. Ctrl-C doesn't interrupt it.
+priv fn change(root: str, args: Vec<str>, cancel: std.sys.SignalWatcher, on_cancel: bloodkeep.command.OnCancel) -> Change
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    cmd.cwd = root.clone()
+    cmd.args = args.clone()
+    match bloodkeep.command.run(cmd, "", cancel, on_cancel)? {
+        .Cancelled => .Cancelled,
+        .Exited { exit, output: printed, errors } => {
+            if exit is .Code(0) { return .Done }
+            let error = bloodkeep.text.printable("$errors\n$printed").trim()
+            .Failed(if error == "" { "git ${args[0]} failed without saying why" } else { error })
+        },
+    }
 }
 
 /// How many times to run a `git` command that keeps being interrupted.

@@ -96,3 +96,9 @@ test "allowing the default branch takes true or false" {
         assert refusal("sandbox = \"none\"\nallow_default_branch = $value").contains("`allow_default_branch` must be")
     }
 }
+
+test "worktree mode is off unless the config turns it on" {
+    assert !parse("sandbox = \"none\"")?.worktree
+    assert parse("sandbox = \"none\"\nworktree = true")?.worktree
+    assert refusal("sandbox = \"none\"\nworktree = \"yes\"").contains("`worktree` must be")
+}
