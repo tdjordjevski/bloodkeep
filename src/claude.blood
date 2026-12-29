@@ -96,5 +96,5 @@ priv fn outcome(event: std.json.Value, completion_signal: str) -> bloodkeep.agen
         for e in items_at(event, "errors") { errors.push(e.as_str() ?? "") }
         message = std.text.join(errors, "\n")
     }
-    bloodkeep.agent.Outcome { error, completed, message: bloodkeep.text.printable(message).trim(), blocked }
+    bloodkeep.agent.Outcome { error, completed, message: bloodkeep.text.printable(message).trim(), blocked, cancelled: false, warning: .None }
 }

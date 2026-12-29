@@ -1,0 +1,44 @@
+namespace bloodkeep.processes
+
+priv const LISTING: str = """
+  1     0     1 Mon Dec 28 09:00:00 2026     /sbin/launchd
+100     1   100 Mon Dec 28 10:00:00 2026     bloodkeep run
+200   100   200 Mon Dec 28 10:00:01 2026     claude -p BLOODKEEP_RUN=this-run
+201   200   200 Mon Dec 28 10:00:02 2026     mcp-server
+210   200   210 Mon Dec 28 10:00:03 2026     zsh -c make
+211   210   210 Mon Dec 28 10:00:04 2026     make
+212     1   210 Mon Dec 28 10:00:05 2026     tail -f log
+300     1   299 Mon Dec 28 10:00:06 2026     node server.js BLOODKEEP_RUN=this-run
+301   300   299 Mon Dec 28 10:00:07 2026     esbuild
+400     1   399 Mon Dec 28 10:00:08 2026     node other.js BLOODKEEP_RUN=another-run
+500     1   500 Mon Dec 28 10:00:09 2026     vim
+"""
+
+priv fn pids(found: Vec<Process>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in found { out.push(p.pid) }
+    out
+}
+
+priv fn agent(started: str) -> Process { Process { pid: 200, parent: 100, group: 200, started: started.clone(), marked: false } }
+
+test "the agent's processes are its descendants, their groups and anything that carries the run's marker" {
+    let all = read_listing(LISTING, "BLOODKEEP_RUN=this-run")
+    assert all.len() == 11
+    assert pids(related(all, [agent("Mon Dec 28 10:00:01 2026")])) == [200, 201, 210, 211, 212, 300, 301]
+}
+
+test "a process that has since taken over a known ID isn't the agent's" {
+    let all = read_listing(LISTING, "BLOODKEEP_RUN=no-such-run")
+    assert pids(related(all, [agent("Mon Dec 28 09:59:00 2026")])) == []
+}
+
+test "the group of an agent's process counts even after that process has ended" {
+    let all = read_listing(LISTING, "BLOODKEEP_RUN=no-such-run")
+    let ended = Process { pid: 399, parent: 200, group: 399, started: "Mon Dec 28 10:00:07 2026", marked: false }
+    assert pids(related(all, [ended])) == [400]
+}
+
+test "lines that aren't processes are skipped" {
+    assert read_listing("\nps: a warning\n 12 x 3 Mon Dec 28 10:00:00 2026 thing\n", "BLOODKEEP_RUN=r").len() == 0
+}

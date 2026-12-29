@@ -7,22 +7,45 @@ priv const WAIT_NS: u64 = 50_000_000
 /// How long to keep reading after the agent has exited, in case what it left behind keeps printing.
 priv const DRAIN_NS: u64 = 1_000_000_000
 
+/// How long an agent may stay silent once it has given the completion signal, in seconds.
+priv const LINGER_SECONDS: u64 = 60
+
+priv const SECOND_NS: u64 = 1_000_000_000
+
+/// How long the agent has to clean up once it's asked to stop. Claude Code takes about a second to
+/// end the commands it's running.
+priv const STOP_NS: u64 = 5_000_000_000
+
+priv const SIGTERM: i32 = 15
+
 /// How much of the agent's error output to keep for the summary, in bytes.
 priv const ERROR_TAIL: u64 = 2000
+
+/// Why following an agent ended.
+@derive(Copy)
+priv enum End {
+    Exited { exit: std.sys.Exit },
+    Cancelled,
+    /// It was silent for longer than the idle timeout.
+    Silent,
+    /// It was silent for too long after the completion signal.
+    Lingered,
+}
 
 /// What has been seen of a running agent.
 priv struct Seen {
     /// Output still waiting for the end of its line.
     pending_out: std.bytes.Bytes,
     pending_err: std.bytes.Bytes,
+    out_open: bool,
     error_tail: str,
     /// Whether the agent has given the completion signal.
     completed: bool,
     finished: Option<bloodkeep.agent.Outcome>,
 }
 
-pub fn run(iteration: bloodkeep.agent.Iteration) -> bloodkeep.agent.Outcome
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, bloodkeep.Refused } {
+pub fn run(iteration: bloodkeep.agent.Iteration, cancel: std.sys.SignalWatcher) -> bloodkeep.agent.Outcome
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, bloodkeep.Refused } {
     let cmd = std.sys.command("claude")
     cmd.cwd = iteration.dir.clone()
     cmd.args = ["-p", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose"]
@@ -30,6 +53,8 @@ pub fn run(iteration: bloodkeep.agent.Iteration) -> bloodkeep.agent.Outcome
         cmd.args.push("--model")
         cmd.args.push(model.clone())
     }
+    // Windows has a Job Object for this, and a few variables there that a copy would lose.
+    if !(std.os.target() is .Windows) { cmd.env = .Some(marked_env(iteration.run_id)) }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
         std.sys.IoError { kind, .. } if kind == .NotFound => fail bloodkeep.Refused {
             reason: "can't find `claude`. Install Claude Code and check that it's on your PATH.",
@@ -43,52 +68,102 @@ pub fn run(iteration: bloodkeep.agent.Iteration) -> bloodkeep.agent.Outcome
         },
     }
     defer std.sys.Fs.close_quiet(move log)
-    let seen = Seen { pending_out: std.bytes.Bytes.new(), pending_err: std.bytes.Bytes.new(), error_tail: "", completed: false, finished: .None }
-    let ended = try follow(mut child, iteration, log, mut seen)
-    // The agent has exited, or following it failed. Either way, this stops the rest of its process group.
-    child.abort()
+    let seen = Seen { pending_out: std.bytes.Bytes.new(), pending_err: std.bytes.Bytes.new(), out_open: true, error_tail: "", completed: false, finished: .None }
+    let ended = try follow(mut child, iteration, cancel, log, mut seen)
+    if ended is .Ok(.Exited { .. }) {
+        // This stops the rest of its process group.
+        child.abort()
+    } else {
+        stop(move child, iteration.run_id, log, mut seen)
+    }
     match ended {
-        .Ok(exit) => conclude(exit, seen),
+        .Ok(end) => conclude(end, iteration, seen),
         .Err(e) => fail e,
     }
 }
 
-/// Feeds the agent its prompt and handles its output until it exits. Its output closing isn't the
-/// end: a process it started can hold that open, and the agent itself can close it early.
-priv fn follow(mut child: std.sys.IoChild, iteration: bloodkeep.agent.Iteration, log: std.os.Fd, mut seen: Seen) -> std.sys.Exit
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+/// This program's environment, plus the marker that everything the agent starts will inherit.
+priv fn marked_env(run_id: str) -> Vec<str> needs { std.sys.Env } {
+    let marker = bloodkeep.processes.MARKER
+    let out: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if name != marker { out.push("$name=$value") }
+    }
+    out.push("$marker=$run_id")
+    out
+}
+
+/// Stops the agent and everything it started, wherever that is. Claude Code gets a chance to end its
+/// own commands first. What it prints meanwhile is only logged, so it can't change the outcome.
+priv fn stop(move child: std.sys.IoChild, run_id: str, log: std.os.Fd, mut seen: Seen)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if std.os.target() is .Windows {
+        child.abort()
+        return
+    }
+    let pid = child.pid().to_u64()
+    // Before anything ends, because a process whose parent has ended can't be traced to the agent.
+    let known = bloodkeep.processes.started_by(pid, run_id)
+    std.sys.Process.kill(pid, SIGTERM) ?? ()
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < STOP_NS {
+        let exit: Option<Option<std.sys.Exit>> = try child.try_wait()
+        let logged: Option<Read> = try read_lines(mut child, log, mut seen)
+        // Checked after reading, so what the agent printed just before exiting is still logged.
+        let running = exit == .Some(.None)
+        if !running { break }
+        // The log can't be written, but the agent still gets its time.
+        if logged is .None { std.sys.Clock.sleep(std.time.Duration { ns: WAIT_NS.to_i64() }) }
+    }
+    Vec.append_move(mut known, bloodkeep.processes.started_by(pid, run_id))
+    child.abort()
+    bloodkeep.processes.kill_all(known, run_id)
+}
+
+/// Stops what the run's earlier agents left running.
+pub fn stop_leftovers(run_id: str) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    // On Windows, each agent's Job Object has already done this.
+    if !(std.os.target() is .Windows) { bloodkeep.processes.kill_all([], run_id) }
+}
+
+/// Feeds the agent its prompt and handles its output until it exits, is silent for too long or is
+/// cancelled. Its output closing isn't the end: a process it started can hold that open, and the
+/// agent itself can close it early.
+priv fn follow(mut child: std.sys.IoChild, iteration: bloodkeep.agent.Iteration, cancel: std.sys.SignalWatcher, log: std.os.Fd, mut seen: Seen) -> End
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
     let unsent = std.bytes.Bytes.new()
     unsent.push_str(iteration.prompt)
     let sending = true
-    let out_open = true
     let exited_at: Option<u64> = .None
+    let silent_ns: u64 = 0
+    let last = std.sys.Clock.now()
     loop {
         if sending { sending = send_some(mut child, mut unsent)? }
         // Checked before reading, so what the agent printed just before exiting is still read.
         let exit = child.try_wait()?
-        let chunk = std.bytes.Bytes.new()
-        let quiet = false
-        if out_open {
-            match read_out(mut child, mut chunk)? {
-                .Some(n) => { out_open = n > 0 },
-                .None => { quiet = true },
-            }
-        } else {
-            quiet = true
-            if exit is .None { let _ = child.wait_within(WAIT_NS)? }
-        }
-        handle_out(take_lines(mut seen.pending_out, chunk), iteration.completion_signal, log, mut seen)?
-        if drain_errors(mut child, log, mut seen)? { quiet = false }
+        let read = read_lines(mut child, log, mut seen)?
+        let quiet = read.quiet
+        show(read.lines, iteration.completion_signal, mut seen)?
+        let now = std.sys.Clock.now()
+        // A longer gap means that the computer was asleep, and so was the agent.
+        silent_ns = if quiet { silent_ns + std.num.min(now - last, SECOND_NS) } else { 0 }
+        last = now
         if exit is .Some(status) {
-            let now = std.sys.Clock.now()
             let since = exited_at ?? now
             exited_at = .Some(since)
             if quiet || now - since > DRAIN_NS {
                 let rest = std.mem.replace(mut seen.pending_out, std.bytes.Bytes.new())
-                handle_out(rest, iteration.completion_signal, log, mut seen)?
+                std.sys.Fs.write_all(log, rest.view_of())?
                 std.sys.Fs.write_all(log, seen.pending_err.view_of())?
-                return status
+                show(rest, iteration.completion_signal, mut seen)?
+                return .Exited { exit: status }
             }
+        } else if std.sys.Signals.try_recv(cancel)? is .Some(_) {
+            return .Cancelled
+        } else if seen.completed {
+            if silent_ns / SECOND_NS >= LINGER_SECONDS { return .Lingered }
+        } else if silent_ns / SECOND_NS >= iteration.idle_timeout_seconds {
+            return .Silent
         }
     }
 }
@@ -106,6 +181,30 @@ priv fn send_some(mut child: std.sys.IoChild, mut unsent: std.bytes.Bytes) -> bo
     }
     child.close_stdin()
     false
+}
+
+/// What one wait for output brought.
+priv struct Read {
+    /// Complete lines from the agent's standard output.
+    lines: std.bytes.Bytes,
+    /// Whether nothing arrived at all.
+    quiet: bool,
+}
+
+/// Waits briefly for output and logs its complete lines.
+priv fn read_lines(mut child: std.sys.IoChild, log: std.os.Fd, mut seen: Seen) -> Read
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let chunk = std.bytes.Bytes.new()
+    if seen.out_open {
+        if read_out(mut child, mut chunk)? is .Some(n) { seen.out_open = n > 0 }
+    } else {
+        let _ = child.wait_within(WAIT_NS)?
+    }
+    let quiet = chunk.is_empty()
+    let lines = take_lines(mut seen.pending_out, chunk)
+    std.sys.Fs.write_all(log, lines.view_of())?
+    if drain_errors(mut child, log, mut seen)? { quiet = false }
+    Read { lines, quiet }
 }
 
 /// Reads some output: how many bytes, 0 once it's closed, or `.None` if nothing came in time.
@@ -150,11 +249,10 @@ priv fn take_lines(mut pending: std.bytes.Bytes, chunk: std.bytes.Bytes) -> std.
     lines
 }
 
-/// Logs complete lines of output and shows the progress in them. If nobody can see the progress any
-/// more, this fails rather than letting SIGPIPE end Bloodkeep while the agent runs on.
-priv fn handle_out(lines: std.bytes.Bytes, completion_signal: str, log: std.os.Fd, mut seen: Seen) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+/// Shows the progress in complete lines of output. If nobody can see the progress any more, this fails
+/// rather than letting SIGPIPE end Bloodkeep while the agent runs on.
+priv fn show(lines: std.bytes.Bytes, completion_signal: str, mut seen: Seen) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if lines.is_empty() { return }
-    std.sys.Fs.write_all(log, lines.view_of())?
     for line in std.sys.decode_utf8_lossy(lines.view_of().to_vec()).lines() {
         match read_event(line, completion_signal) {
             .Progress { lines: shown, completed } => {
@@ -180,26 +278,42 @@ priv fn with_earlier_blocked(latest: bloodkeep.agent.Outcome, earlier: Option<bl
         }
     }
     for action in latest.blocked { blocked.push(action.clone()) }
-    bloodkeep.agent.Outcome { error: latest.error.clone(), completed: latest.completed, message: latest.message.clone(), blocked }
+    bloodkeep.agent.Outcome { error: latest.error.clone(), completed: latest.completed, message: latest.message.clone(), blocked, cancelled: false, warning: .None }
 }
 
-/// Combines the exit status with the result the agent reported, if it got that far.
-priv fn conclude(exit: std.sys.Exit, seen: Seen) -> bloodkeep.agent.Outcome {
-    let crash: Option<str> = match exit {
-        .Code { code } => if code == 0 { .None } else { .Some("Claude Code exited with code $code") },
-        .Signal { number } => .Some("Claude Code was stopped by signal $number"),
-        .Unknown => .Some("Claude Code's exit status is unknown"),
+/// Combines how the agent ended with the result it reported, if it got that far.
+priv fn conclude(end: End, iteration: bloodkeep.agent.Iteration, seen: Seen) -> bloodkeep.agent.Outcome {
+    let warning: Option<str> = .None
+    let crash: Option<str> = match end {
+        .Exited { exit } => match exit {
+            .Code { code } => if code == 0 { .None } else { .Some("Claude Code exited with code $code") },
+            .Signal { number } => .Some("Claude Code was stopped by signal $number"),
+            .Unknown => .Some("Claude Code's exit status is unknown"),
+        },
+        .Cancelled => .None,
+        .Silent => .Some("Claude Code printed nothing for ${seconds(iteration.idle_timeout_seconds)}, so it was stopped"),
+        .Lingered => {
+            warning = .Some("Claude Code went ${seconds(LINGER_SECONDS)} without output after the completion signal and didn't exit, so it was stopped")
+            .None
+        },
     }
+    let cancelled = end is .Cancelled
     let errors = bloodkeep.text.printable(seen.error_tail).trim()
     if seen.finished is .Some(outcome) {
         let error: Option<str> = if outcome.error is .Some(reported) { .Some(reported.clone()) } else { crash }
         let message = if error.is_some() && outcome.message == "" { errors } else { outcome.message.clone() }
-        return bloodkeep.agent.Outcome { error, completed: seen.completed, message, blocked: outcome.blocked.clone() }
+        return bloodkeep.agent.Outcome { error, completed: seen.completed, message, blocked: outcome.blocked.clone(), cancelled, warning }
     }
+    // Stopping an agent after the completion signal, or because the user cancelled, isn't its failure.
+    let missing: Option<str> = if cancelled || end is .Lingered { .None } else { .Some("Claude Code ended without a result") }
     bloodkeep.agent.Outcome {
-        error: .Some(crash ?? "Claude Code ended without a result"),
+        error: if crash.is_some() { crash } else { missing },
         completed: seen.completed,
         message: errors,
         blocked: [],
+        cancelled,
+        warning,
     }
 }
+
+priv fn seconds(count: u64) -> str { if count == 1 { "1 second" } else { "$count seconds" } }

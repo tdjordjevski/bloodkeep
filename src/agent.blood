@@ -10,8 +10,12 @@ pub struct Iteration {
     pub dir: str,
     /// The text that ends the run once the agent says it.
     pub completion_signal: str,
+    /// How long the agent may go without printing anything before it's stopped, which is a failure.
+    pub idle_timeout_seconds: u64,
     /// A new file for everything the agent prints.
     pub log_path: str,
+    /// Tells this run apart from any other. It has no spaces.
+    pub run_id: str,
 }
 
 /// How the agent finished.
@@ -24,13 +28,23 @@ pub struct Outcome {
     pub message: str,
     /// Actions that auto mode blocked, a line each.
     pub blocked: Vec<str>,
+    /// Whether the agent was stopped because the user cancelled the run.
+    pub cancelled: bool,
+    /// Something the user should know although the agent succeeded.
+    pub warning: Option<str>,
 }
 
 pub service Agent default Agent.ClaudeCode {
     /// Runs the agent once and waits for it, showing progress. What's left of its process group is stopped.
-    fn run(iteration: Iteration) -> Outcome fails { std.sys.IoError, bloodkeep.Refused };
+    /// A signal from `cancel` stops the agent and everything it started.
+    fn run(iteration: Iteration, cancel: std.sys.SignalWatcher) -> Outcome fails { std.sys.IoError, bloodkeep.Refused };
+    /// Stops everything that the agents of a run left running, for when the user cancels it.
+    fn stop_leftovers(run_id: str);
 }
 
-pub layer Agent.ClaudeCode: Agent needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    fn run(iteration: Iteration) -> Outcome fails { std.sys.IoError, bloodkeep.Refused } { bloodkeep.claude.run(iteration)? }
+pub layer Agent.ClaudeCode: Agent needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    fn run(iteration: Iteration, cancel: std.sys.SignalWatcher) -> Outcome fails { std.sys.IoError, bloodkeep.Refused } {
+        bloodkeep.claude.run(iteration, cancel)?
+    }
+    fn stop_leftovers(run_id: str) { bloodkeep.claude.stop_leftovers(run_id) }
 }

@@ -45,10 +45,25 @@ A run refuses to start if it isn't safe to. It says why and exits with code 2, w
 - **The iteration limit is reached.** It's 1 by default. Set `iteration_limit` in the config, or `--iteration-limit` for one run, which wins over the config.
 - **The agent gives the completion signal**, which means no tasks are left. The run ends once that iteration finishes. The signal is `<promise>COMPLETE</promise>` by default, and `completion_signal` changes it. Your prompt has to tell the agent when to give it, as the starter prompt does. It counts anywhere in the agent's own messages, but not in the prompt, tool calls, tool output or a subagent's messages.
 - **The agent fails.** The run ends at once, without a retry.
+- **The agent goes silent.** After 10 minutes without any output, it's stopped and the run fails. `idle_timeout_seconds` changes the time, and any output restarts it. A slow command doesn't count as silence, because Claude Code reports about every 30 seconds while one runs. Keep the timeout well above that.
+- **You press Ctrl-C.** See [Stop a run](#stop-a-run).
+
+Once the agent has given the completion signal, the idle timeout no longer applies. Instead, 60 seconds without output ends the iteration, with a warning, and the run succeeds.
 
 If an iteration leaves uncommitted changes, you get a warning and the run continues, so the next iteration can finish the work.
 
-An iteration ends when Claude Code exits. If the agent leaves a background command running, Claude Code waits for it, up to its own time limit of about 10 minutes. After that, Bloodkeep stops any processes left in its process group. If the agent fails, its commits and files are kept. Ctrl-C doesn't stop the agent yet ([#8](https://github.com/tdjordjevski/bloodkeep/issues/8)).
+An iteration ends when Claude Code exits. If the agent leaves a background command running, Claude Code waits for it, up to its own time limit of about 10 minutes. If it prints nothing in that time, the idle timeout can end it first. After Claude Code exits, Bloodkeep stops any processes left in its process group.
+
+### Stop a run
+
+Press Ctrl-C at any time. Bloodkeep stops the agent and everything it started, prints the summary and exits with code 130. On macOS, Claude Code gets up to 5 seconds to clean up first, and `kill` with the process ID does the same as Ctrl-C.
+
+However a run ends, its commits and uncommitted changes are kept. If there are uncommitted changes, commit or stash them before the next run, or use `--allow-dirty`.
+
+Two things can keep running on macOS:
+
+- **A macOS built-in program that the agent detached**, such as `nohup tail -f log &`. Once detached, it can't be traced to the agent, because macOS hides the details of its own programs. Programs you installed, such as Node, are found and stopped.
+- **The agent itself, if you close the terminal window or Bloodkeep crashes.** Press Ctrl-C first.
 
 ### Settings
 
@@ -60,6 +75,7 @@ Settings are in `.bloodkeep/config.toml`. A run won't start if one is unknown or
 | `model` | Claude Code's default | The model to use, such as `"opus"` |
 | `iteration_limit` | `1` | The most iterations in one run. `--iteration-limit N` overrides it. |
 | `allow_default_branch` | `false` | Whether a run may start on the default branch or a detached HEAD. `--allow-default-branch` allows it for one run. |
+| `idle_timeout_seconds` | `600` | How long the agent may go without output before it's stopped and the run fails |
 | `completion_signal` | `"<promise>COMPLETE</promise>"` | The text the agent gives to say no tasks are left |
 
 ### Exit codes
@@ -67,8 +83,9 @@ Settings are in `.bloodkeep/config.toml`. A run won't start if one is unknown or
 | Code | Meaning |
 |---|---|
 | 0 | The run reached the iteration limit or got the completion signal |
-| 1 | An agent failed, or something else went wrong |
+| 1 | An agent failed or went silent, or something else went wrong |
 | 2 | Nothing was started, because the command, the settings or the setup isn't right, or it wasn't safe to start |
+| 130 | You cancelled the run |
 
 `bloodkeep --help` lists the commands and flags.
 
@@ -95,7 +112,7 @@ blood test                             # logic tests, written in Blood
 tests/acceptance.sh out/bloodkeep      # acceptance tests, against a built executable
 ```
 
-The acceptance tests are Bash scripts that run the executable in temporary repos. They accept any executable, so build first or you'll test an old one. Add part of a test's name to run only matching tests, such as `tests/acceptance.sh out/bloodkeep subdirectory`. New tests are functions named `test_*` in `tests/acceptance/*_test.sh`.
+The acceptance tests are Bash scripts that run the executable in temporary repos. They accept any executable, so build first or you'll test an old one. Add part of a test's name to run only matching tests, such as `tests/acceptance.sh out/bloodkeep subdirectory`. One test takes a minute, because it waits for a fixed time limit. New tests are functions named `test_*` in `tests/acceptance/*_test.sh`.
 
 The tests use a fake `claude`, and take the real one off PATH so they can't start it. On Windows, run them in Git Bash with `out/bloodkeep.exe`. They build the fake with Blood first, so they need the same tools as the build.
 

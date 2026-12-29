@@ -1,0 +1,121 @@
+/// Finds the processes an agent started, including those that have left its process group.
+///
+/// Claude Code gives each command it runs a process group of its own, so stopping the agent's group
+/// misses them. This isn't needed on Windows, where a Job Object holds everything the agent starts.
+namespace bloodkeep.processes
+
+pub struct Process {
+    pub pid: u64,
+    pub parent: u64,
+    pub group: u64,
+    /// When it started, which tells it from a later process with the same ID.
+    pub started: str,
+    /// Whether its environment has the run's marker.
+    pub marked: bool,
+}
+
+/// The environment variable that marks everything an agent starts.
+pub const MARKER: str = "BLOODKEEP_RUN"
+
+/// How many times to try listing the processes. Pressing Ctrl-C again interrupts `ps` too.
+priv const LIST_ATTEMPTS: u64 = 5
+
+priv const LIST_TIMEOUT_NS: u64 = 5_000_000_000
+
+/// How many times to kill what's still running before giving up.
+priv const KILL_ATTEMPTS: u64 = 20
+
+/// The process `pid`, everything it started, and everything else that carries the marker of `run_id`.
+/// Empty if the processes can't be listed.
+pub fn started_by(pid: u64, run_id: str) -> Vec<Process> needs { std.sys.Process } {
+    let all = list(run_id) ?? []
+    let known: Vec<Process> = []
+    for p in all {
+        if p.pid == pid { known.push(p.clone()) }
+    }
+    related(all, known)
+}
+
+/// Kills the `known` processes that are still running, along with everything they started since and
+/// everything that carries the marker of `run_id`. Warns the user if that isn't certain to have worked.
+pub fn kill_all(known: Vec<Process>, run_id: str) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let left: Vec<u64> = []
+    for _ in 0..KILL_ATTEMPTS {
+        let .Some(all) = list(run_id) else {
+            std.sys.Stdio.eprintln("bloodkeep: warning: couldn't check for processes that the agent left running")
+            return
+        }
+        left = []
+        for p in related(all, known) { left.push(p.pid) }
+        if left.len() == 0 { return }
+        for pid in left { std.sys.Process.kill(pid, std.sys.SIGKILL) ?? () }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+    }
+    for pid in left { std.sys.Stdio.eprintln("bloodkeep: warning: couldn't stop process $pid, which the agent started") }
+}
+
+/// Every process, or `.None` if they can't be listed.
+priv fn list(run_id: str) -> Option<Vec<Process>> needs { std.sys.Process } {
+    let cmd = std.sys.command("ps")
+    // `e` adds each process's environment to its command, and `ww` stops `ps` cutting that short.
+    cmd.args = ["axeww", "-o", "pid=,ppid=,pgid=,lstart=,command="]
+    cmd.timeout_ns = LIST_TIMEOUT_NS
+    for _ in 0..LIST_ATTEMPTS {
+        let listed: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if listed is .Some(output) { return .Some(read_listing(output.stdout, "$MARKER=$run_id")) }
+    }
+    .None
+}
+
+/// Reads what `ps` lists: IDs of the process, its parent and its group, five words for when it
+/// started, then its command and environment.
+priv fn read_listing(text: str, marker: str) -> Vec<Process> {
+    let out: Vec<Process> = []
+    for line in text.lines() {
+        let words: Vec<str> = []
+        for word in line.split(" ") {
+            if word != "" { words.push(word.clone()) }
+        }
+        if words.len() < 8 { continue }
+        let pid = std.num.parse_u64(words[0]) ?? 0
+        let parent: Option<u64> = try std.num.parse_u64(words[1])
+        let group = std.num.parse_u64(words[2]) ?? 0
+        if pid == 0 || group == 0 || parent is .None { continue }
+        out.push(Process {
+            pid, parent: parent ?? 0, group,
+            started: std.text.join(words.slice(3, 8), " "),
+            marked: words.contains(marker),
+        })
+    }
+    out
+}
+
+/// The processes in `all` that are `known` or marked, and those they lead to: their children and the
+/// members of the groups they lead. A known process that has ended still leads to those.
+priv fn related(all: Vec<Process>, known: Vec<Process>) -> Vec<Process> {
+    let ids: Set<u64> = Set.new()
+    for k in known { let _ = ids.insert(k.pid) }
+    for p in all {
+        if p.marked {
+            let _ = ids.insert(p.pid)
+        } else if known.any({ k => k.pid == p.pid && k.started != p.started }) {
+            // Another process has the ID now.
+            let _ = ids.remove(p.pid)
+        }
+    }
+    let grew = true
+    while grew {
+        grew = false
+        for p in all {
+            if !ids.contains(p.pid) && (ids.contains(p.parent) || ids.contains(p.group)) {
+                let _ = ids.insert(p.pid)
+                grew = true
+            }
+        }
+    }
+    let out: Vec<Process> = []
+    for p in all {
+        if ids.contains(p.pid) { out.push(p.clone()) }
+    }
+    out
+}

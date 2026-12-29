@@ -20,6 +20,7 @@ What to build is in the spec (issue #1) and its tickets. For the language itself
 4. **Clean up on every path**, including when creating a worktree fails partway.
 5. **On Windows, Blood starts only `.exe` and `.com` files.** It refuses `.cmd`, so an npm install of Claude Code won't start directly. A fake agent must be an `.exe` too, or Blood skips it and starts the real `claude.exe` from later in PATH. `tests/acceptance/fake_agent/` is one.
 6. **On Windows, find Bash through Git.** Plain `bash` can start WSL. `git --exec-path` leads to the Git folder that holds `bin\bash.exe`.
+7. **On Windows, Git Bash's `kill -INT` isn't Ctrl-C.** It can interrupt the agent before Bloodkeep, and Git Bash then reports 130 whatever the exit code was. `tests/acceptance/ctrl_c.ps1` presses the real thing.
 
 `spikes/windows/` has working examples of all of these except recovering from a failed worktree, plus a fake agent and a launcher for it. It passed on Windows 10 (issue #2).
 
@@ -28,7 +29,14 @@ Claude Code's `stream-json` output reports how it finished in a `result` event. 
 From a real run with Claude Code 2.1.358 on macOS (issue #4):
 
 - **There can be several `result` events.** `claude -p` stays open after its first one while a background command runs, then takes another turn and reports again. It stopped a background `sleep` after 10 minutes.
-- **Its background commands run in their own sessions**, outside its process group, so stopping the group misses them. Claude Code stopped its own before a normal exit. Killing it outright may leave them running, which matters for cancelling (issue #8).
+- **Its background commands run in their own sessions**, outside its process group, so stopping the group misses them. Claude Code stopped its own before a normal exit.
+
+From stopping real runs with Claude Code on macOS (issue #8):
+
+- **SIGKILL leaves every command it was running**, even the one in the foreground. `IoChild.abort` sends SIGKILL.
+- **SIGTERM lets it end them**, which took about a second. The exception is a process it detached with `nohup ... &`, whose parent is gone and whose group no longer leads back to the agent.
+- **It prints a `tool_progress` event every 30 seconds while a foreground command runs**, even if the command is silent. So a slow command doesn't reach the idle timeout. What it prints while waiting for a background command wasn't checked.
+- **An environment variable traces detached processes**, using `ps axeww`. macOS hides the environment of its own programs, such as `tail` and `sleep`, so those can't be found this way.
 
 ## APIs that worked
 
