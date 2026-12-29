@@ -23,6 +23,198 @@ EOF
   expect_lacks "$args" "--model"
 }
 
+test_run_starts_one_iteration_by_default() {
+  new_project repo
+  fake_agent <<EOF
+echo '$success'
+EOF
+  bloodkeep run
+  expect_code 0
+  expect_starts 1
+  expect_contains "$out" "Finished: reached the iteration limit"
+  expect_contains "$out" "Iterations: 1 of 1"
+}
+
+test_run_repeats_up_to_the_iteration_limit() {
+  new_project repo
+  echo 'iteration_limit = 3' >>.bloodkeep/config.toml
+  fake_agent <<EOF
+cat >>"\$agent/prompts"
+echo '$success'
+EOF
+  bloodkeep run
+  expect_code 0
+  expect_starts 3
+  expect_contains "$out" "Finished: reached the iteration limit"
+  expect_contains "$out" "Iterations: 3 of 3"
+  [ "$(grep -c "Do the work" "$test_dir/agent/prompts")" -eq 3 ] || fail "every iteration should get the prompt"
+  local log
+  for log in .bloodkeep/logs/*.log; do expect_contains "$out" "$log"; done
+  [ "$(ls .bloodkeep/logs | wc -l)" -eq 3 ] || fail "every iteration should have its own log"
+}
+
+test_run_iteration_limit_flag_wins_over_the_config() {
+  new_project repo
+  echo 'iteration_limit = 3' >>.bloodkeep/config.toml
+  fake_agent <<EOF
+echo '$success'
+EOF
+  bloodkeep run --iteration-limit 2
+  expect_code 0
+  expect_starts 2
+  expect_contains "$out" "Iterations: 2 of 2"
+}
+
+test_run_ends_after_the_iteration_that_gives_the_completion_signal() {
+  new_project repo
+  fake_agent <<'EOF'
+if [ "$(wc -l <"$agent/starts")" -eq 2 ]; then
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Nothing left.\n<promise>COMPLETE</promise>"}]}}'
+  sleep 0.5
+  echo late >"$agent/late"
+fi
+echo '{"type":"result","subtype":"success","is_error":false,"result":"All done."}'
+EOF
+  bloodkeep run --iteration-limit 5
+  expect_code 0
+  expect_starts 2
+  expect_file "$test_dir/agent/late"
+  expect_contains "$out" "Finished: the agent gave the completion signal"
+  expect_contains "$out" "Iterations: 2 of 5"
+  expect_lacks "$out" "reached the iteration limit"
+}
+
+test_run_uses_the_configured_completion_signal() {
+  new_project repo
+  echo 'completion_signal = "NO TASKS LEFT"' >>.bloodkeep/config.toml
+  fake_agent <<'EOF'
+text='<promise>COMPLETE</promise>'
+[ "$(wc -l <"$agent/starts")" -lt 2 ] || text='NO TASKS LEFT'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"'"$text"'"}'
+EOF
+  bloodkeep run --iteration-limit 5
+  expect_code 0
+  expect_starts 2
+  expect_contains "$out" "completion signal"
+}
+
+test_run_ignores_the_completion_signal_outside_the_agents_messages() {
+  new_project repo
+  echo 'Say <promise>COMPLETE</promise> at the end' >.bloodkeep/prompt.md
+  fake_agent <<EOF
+echo '{"type":"user","message":{"content":"Say <promise>COMPLETE</promise> at the end"}}'
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"echo <promise>COMPLETE</promise>"}}]}}'
+echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"<promise>COMPLETE</promise>"}]}}'
+echo '<promise>COMPLETE</promise>'
+echo '<promise>COMPLETE</promise>' >&2
+echo '$success'
+EOF
+  bloodkeep run --iteration-limit 2
+  expect_code 0
+  expect_starts 2
+  expect_contains "$out" "reached the iteration limit"
+}
+
+test_run_stops_at_the_first_agent_error() {
+  new_project repo
+  fake_agent <<EOF
+[ "\$(wc -l <"\$agent/starts")" -lt 2 ] || { echo "it broke" >&2; exit 3; }
+echo '$success'
+EOF
+  bloodkeep run --iteration-limit 5
+  expect_code 1
+  expect_starts 2
+  expect_contains "$out" "code 3"
+  expect_contains "$out" "Iterations: 2 of 5"
+}
+
+test_run_still_reports_if_the_next_iteration_cannot_start() {
+  new_project repo
+  # Keeps a real `claude` off the PATH.
+  local PATH=/usr/bin:/bin breakage
+  for breakage in 'rm "$0"' 'chmod -x "$0"' 'rm -r .bloodkeep/logs'; do
+    fake_agent <<EOF
+echo "$breakage" >>work && git add work && git commit -qm "Before: $(printf %s "$breakage" | tr -d '"$')"
+echo unfinished >>work
+$breakage
+echo '$success'
+EOF
+    bloodkeep run --iteration-limit 3
+    expect_code 1
+    expect_contains "$out" "Failed: "
+    expect_contains "$out" "Iterations: 1 of 3"
+    expect_contains "$out" "All done."
+    expect_contains "$out" "Before: "
+    [ "$(sed -n '/^Logs:/,$p' <<<"$out" | grep -c '\.log$')" -eq 1 ] || fail "listed a log that was never written: $out"
+    expect_contains "$err" "iteration 1 left uncommitted changes"
+    expect_lacks "$err" "iteration 2"
+  done
+}
+
+test_run_lists_commits_from_every_branch_used() {
+  new_project repo
+  fake_agent <<EOF
+n=\$(wc -l <"\$agent/starts" | tr -d ' ')
+git checkout -q -b "task\$n" main
+echo "\$n" >"file\$n" && git add . && git commit -qm "Commit number \$n"
+echo '$success'
+EOF
+  bloodkeep run --iteration-limit 2
+  expect_code 0
+  expect_contains "$out" "Commit number 1"
+  expect_contains "$out" "Commit number 2"
+}
+
+test_run_warns_about_uncommitted_changes_and_continues() {
+  new_project repo
+  fake_agent <<EOF
+case \$(wc -l <"\$agent/starts" | tr -d ' ') in
+  1) echo unfinished >work ;;
+  2) git add work && git commit -qm "Finish the work" ;;
+esac
+echo '$success'
+EOF
+  bloodkeep run --iteration-limit 2
+  expect_code 0
+  expect_starts 2
+  expect_contains "$err" "iteration 1 left uncommitted changes"
+  expect_lacks "$err" "iteration 2"
+}
+
+test_run_summary_covers_every_iteration() {
+  new_project repo
+  fake_agent <<'EOF'
+n=$(wc -l <"$agent/starts" | tr -d ' ')
+echo "$n" >"file$n" && git add . && git commit -qm "Commit number $n"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"blocked '"$n"'"}},{"tool_name":"Bash","tool_input":{"command":"git push"}}]}'
+EOF
+  bloodkeep run --iteration-limit 2
+  expect_code 0
+  expect_contains "$out" "Commit number 1"
+  expect_contains "$out" "Commit number 2"
+  expect_contains "$out" "Bash: blocked 1"
+  expect_contains "$out" "Bash: blocked 2"
+  [ "$(grep -c "git push" <<<"$out")" -eq 1 ] || fail "listed twice: $out"
+}
+
+test_run_refuses_a_bad_iteration_limit() {
+  new_project repo
+  fake_agent <<<"echo '$success'"
+  local limit
+  for limit in 0 -1 many ""; do
+    bloodkeep run --iteration-limit "$limit"
+    expect_code 2
+    expect_contains "$err" "--iteration-limit"
+  done
+  bloodkeep run --iteration-limit
+  expect_code 2
+  echo 'iteration_limit = 0' >>.bloodkeep/config.toml
+  bloodkeep run
+  expect_code 2
+  expect_contains "$err" "iteration_limit"
+  expect_missing "$test_dir/agent/args"
+}
+
 test_run_uses_the_configured_model() {
   new_project repo
   echo 'model = "opus"' >>.bloodkeep/config.toml

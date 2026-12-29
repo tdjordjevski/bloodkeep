@@ -8,6 +8,8 @@ pub struct Iteration {
     pub model: Option<str>,
     /// The folder to work in.
     pub dir: str,
+    /// The text that ends the run once the agent says it.
+    pub completion_signal: str,
     /// A new file for everything the agent prints.
     pub log_path: str,
 }
@@ -16,6 +18,8 @@ pub struct Iteration {
 pub struct Outcome {
     /// What went wrong, or `.None` if the agent succeeded.
     pub error: Option<str>,
+    /// Whether the agent gave the completion signal in a message of its own.
+    pub completed: bool,
     /// The agent's closing message.
     pub message: str,
     /// Actions that auto mode blocked, a line each.

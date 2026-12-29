@@ -3,7 +3,8 @@ namespace bloodkeep.claude
 
 pub enum Event {
     /// Something to show while the agent works, a line each.
-    Progress { lines: Vec<str> },
+    /// `completed` is whether the agent gave the completion signal here.
+    Progress { lines: Vec<str>, completed: bool },
     /// How the agent finished. There can be several, and the last one counts.
     Finished { outcome: bloodkeep.agent.Outcome },
     Other,
@@ -15,11 +16,11 @@ priv const LINE_LIMIT: u64 = 120
 /// The inputs that best describe a tool call, best first.
 priv const DETAILS: [str; 7] = ["command", "file_path", "path", "pattern", "url", "query", "description"]
 
-pub fn read_event(line: str) -> Event {
+pub fn read_event(line: str, completion_signal: str) -> Event {
     let event = std.json.Value.parse(line) catch { std.json.Bad { .. } => return .Other }
     match text_at(event, "type") {
-        "assistant" => .Progress { lines: progress(event) },
-        "result" => .Finished { outcome: outcome(event) },
+        "assistant" => .Progress { lines: progress(event), completed: says(event, completion_signal) },
+        "result" => .Finished { outcome: outcome(event, completion_signal) },
         _ => .Other,
     }
 }
@@ -54,6 +55,16 @@ priv fn progress(event: std.json.Value) -> Vec<str> {
     lines
 }
 
+/// Whether the agent's own words in this message include `signal`. A subagent's don't count.
+priv fn says(event: std.json.Value, signal: str) -> bool {
+    if text_at(event, "parent_tool_use_id") != "" { return false }
+    let .Some(message) = event.get_view("message") else { return false }
+    for part in items_at(message, "content") {
+        if text_at(part, "type") == "text" && text_at(part, "text").contains(signal) { return true }
+    }
+    false
+}
+
 /// A tool call on one line, such as `Bash: git status`.
 priv fn action(call: std.json.Value, name_key: str, input_key: str) -> str {
     let name = text_at(call, name_key)
@@ -66,7 +77,7 @@ priv fn action(call: std.json.Value, name_key: str, input_key: str) -> str {
     bloodkeep.text.one_line(name, LINE_LIMIT)
 }
 
-priv fn outcome(event: std.json.Value) -> bloodkeep.agent.Outcome {
+priv fn outcome(event: std.json.Value, completion_signal: str) -> bloodkeep.agent.Outcome {
     let blocked: Vec<str> = []
     for denial in items_at(event, "permission_denials") { blocked.push(action(denial, "tool_name", "tool_input")) }
     let subtype = text_at(event, "subtype")
@@ -79,10 +90,11 @@ priv fn outcome(event: std.json.Value) -> bloodkeep.agent.Outcome {
         .None
     }
     let message = text_at(event, "result")
+    let completed = message.contains(completion_signal)
     if message == "" {
         let errors: Vec<str> = []
         for e in items_at(event, "errors") { errors.push(e.as_str() ?? "") }
         message = std.text.join(errors, "\n")
     }
-    bloodkeep.agent.Outcome { error, message: bloodkeep.text.printable(message).trim(), blocked }
+    bloodkeep.agent.Outcome { error, completed, message: bloodkeep.text.printable(message).trim(), blocked }
 }
